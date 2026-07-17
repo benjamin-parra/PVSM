@@ -1,0 +1,25 @@
+# Generated bench artifacts — only the .cpp / .py sources are tracked, plus the
+# canonical Patagon results published for the README (5 CSVs + 5 figures).
+*.csv
+*.png
+*.exe
+*.log
+benchSuite
+energyBench
+
+# The figure generator for the README is tracked (overrides the root *.py rule).
+!plot_patagon_figures.py
+
+# Ignore result / figure data by default...
+results/*
+figures/*
+
+# ...but publish the canonical Patagon set. Re-include each directory BEFORE the
+# files inside it (git will not descend into an excluded directory), and the file
+# negations override the *.csv / *.png rules above.
+!results/.gitkeep
+!results/masked_vs_headrepair.md
+!results/patagon/
+!results/patagon/*.csv
+!results/figures/
+!results/figures/*.png

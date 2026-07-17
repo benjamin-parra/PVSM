@@ -1,0 +1,2512 @@
+// PVSM.hpp — GENERATED single-file amalgamation. DO NOT EDIT BY HAND.
+// Regenerate: python tools/amalgamate.py include/PVSM.hpp single_include/PVSM.hpp
+// Preprocessor-equivalent to the split headers (verified by tools/check_equiv.sh).
+#pragma once
+
+
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cassert>
+#include <cpuinfo.h>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <new>
+#include <numeric>
+#include <omp.h>
+#include <ranges>
+#include <span>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <hwy/aligned_allocator.h>
+#include <hwy/base.h>
+#include <hwy/cache_control.h>
+#include <hwy/contrib/sort/vqsort.h>
+#include <hwy/highway.h>
+
+// kernel/ — the SIMD merge machinery (in-register primitives, per-block ops, and
+// the merge loops). Included in dependency order; these headers do not #include
+// each other (unity-build style — the order below is the contract).
+
+// ============================================================================
+//  RSwap — bitonic in-register compare-exchange primitives
+// ============================================================================
+// Exposes RSwap, RSwapAD, and BitonicMerge.
+
+HWY_BEFORE_NAMESPACE();
+namespace hwy { namespace HWY_NAMESPACE {
+
+    namespace hn = hwy::HWY_NAMESPACE;
+
+    namespace BitonicStride {
+        // Output: v permuted so that v[i] = original_v[i XOR STRIDE].
+        template <uint8_t STRIDE, typename D>
+        HWY_INLINE hn::Vec<D> permute(D d, hn::Vec<D> v) {
+            const auto du        = hn::RebindToUnsigned<D>{};
+            const auto laneIndex = hn::Iota(du, 0);  // [0, 1, 2, ..., N-1]
+
+            // XOR with STRIDE flips bit log2(STRIDE) of each lane index, which maps:
+            //   even-block lane i (bit=0) → i + STRIDE   (0 → 1: add STRIDE)
+            //   odd-block  lane i (bit=1) → i - STRIDE   (1 → 0: subtract STRIDE)
+            //
+            //   STRIDE=4, N=16:
+            //   laneIndex:  [ 0  1  2  3 | 4  5  6  7 | 8  9 10 11 | 12 13 14 15]
+            //   XOR 4:      [ 4  5  6  7 | 0  1  2  3 | 12 13 14 15|  8  9 10 11]
+            //                └─ +4 block ┘ └─ -4 block┘ └─  +4 block ┘ └─ -4 block┘
+            //
+            // Result: each lane holds the value of its compare-exchange partner.
+            const auto partnerIdx = hn::Xor(laneIndex, hn::Set(du, STRIDE)); // Because STRIDE is power of 2, xor=modulo
+            const auto table      = hn::IndicesFromVec(d, partnerIdx);
+            return hn::TableLookupLanes(v, table);
+        }
+    }
+
+    namespace BitonicBlend {
+        // Output: mask where true  = "take MIN"  (even block: lane index has STRIDE-bit = 0)
+        //                   false = "take MAX"  (odd  block: lane index has STRIDE-bit = 1)
+        template <uint8_t STRIDE, bool ASCENDING, typename D>
+        HWY_INLINE hn::Mask<D> getMask(D d) {
+            const auto du        = hn::RebindToUnsigned<D>{};
+            const auto laneIndex = hn::Iota(du, 0);  // [0, 1, 2, ..., N-1]
+
+            // AND with STRIDE isolates the one bit that identifies which block each lane is in.
+            // Because STRIDE is a power of 2, bit log2(STRIDE) flips every STRIDE lanes:
+            //
+            //   STRIDE=4, N=16:
+            //   laneIndex: [ 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15]
+            //   & 4:       [ 0  0  0  0  4  4  4  4  0  0  0  0  4  4  4  4]
+            //              └ even block ┘└odd block┘  (repeats)
+            //
+            // Comparing to zero: even blocks → all-ones (true = MIN), odd → all-zeros (false = MAX).
+            const auto blockBit  = hn::And(laneIndex, hn::Set(du, STRIDE));
+            if constexpr (ASCENDING) {
+                // Ascending: even blocks take MIN, odd blocks take MAX.
+                const auto isTakeMin = hn::Eq(blockBit, hn::Zero(du)); // Equal to 0 means take min.
+                return hn::RebindMask(d, isTakeMin);
+            } else {
+                // Descending: even blocks take MAX, odd blocks take MIN.
+                const auto isTakeMin = hn::Ne(blockBit, hn::Zero(du));
+                return hn::RebindMask(d, isTakeMin);
+            }
+        }
+    }
+
+    template <uint8_t STRIDE, bool ASCENDING=true, typename Vec>
+    HWY_INLINE void BitonicSort(Vec& r1) {
+        // The STRIDE != 0 guard keeps the compiler from instantiating permTable<N,0>
+        // / getBlendMask<0,...> when the recursion reaches STRIDE=0 (constexpr div-by-zero).
+        if constexpr (STRIDE != 0) {
+            using D = DFromV<Vec>; D d{};
+
+            auto r2 = BitonicStride::permute<STRIDE>(d, r1);
+            
+            const auto blendMask = BitonicBlend::getMask<STRIDE, ASCENDING>(d);
+            
+            r1 = hn::MaskedMinOr(hn::Max(r1, r2), blendMask, r1, r2);
+
+            BitonicSort<STRIDE / 2, ASCENDING>(r1);
+        }
+    }
+
+    template <typename Vec>
+    HWY_INLINE void RSwap(Vec& r1, Vec& r2) {
+        // Step 1: inter-register stride (REG_SIZE)
+        // r1 keeps the smaller elements, r2 the larger
+
+        using D = hn::DFromV<Vec>;
+        constexpr size_t REG_SIZE = HWY_MAX_LANES_D(D);
+
+        r2 = hn::Reverse(D{}, r2); // Form a bitonic sequence (we assume two ascending sorted inputs).
+
+        auto mins = hn::Min(r1, r2); // r1 is mins
+        auto maxs = hn::Max(r1, r2); // r2 is maxs
+        // That is only the inter-register stride; the rest is intra-register to complete the merge.
+
+        // Step 2: internal merge within each register separately
+        BitonicSort<REG_SIZE / 2>(mins);
+        BitonicSort<REG_SIZE / 2>(maxs);
+
+        r1=mins;
+        r2=maxs;
+    }
+
+    template <typename Vec>
+    HWY_INLINE void RSwapAD(Vec& r1, Vec& r2) {
+        // Step 1: inter-register stride (REG_SIZE)
+        // r1 keeps the smaller elements, r2 the larger
+
+        using D = hn::DFromV<Vec>;
+        constexpr size_t REG_SIZE = HWY_MAX_LANES_D(D);
+
+        auto mins = hn::Min(r1, r2); // r1 is mins
+        auto maxs = hn::Max(r1, r2); // r2 is maxs
+        // That is only the inter-register stride; the rest is intra-register to complete the merge.
+
+        // Step 2: internal merge within each register separately
+        BitonicSort<REG_SIZE / 2, true>(mins);
+        BitonicSort<REG_SIZE / 2, false>(maxs);
+
+        r1=mins;
+        r2=maxs;
+    }
+
+
+}}  // namespace HWY_NAMESPACE, hwy
+HWY_AFTER_NAMESPACE();
+
+// ============================================================================
+//  OddWay8Branchy — 8-way subtree-root branchy routing
+// ============================================================================
+// The one topology where branchless routeHeads (xor-mask -> cmov) is a net
+// loss: the shallow 8-way subtree root routes heads often and its mispredicts
+// are CHEAP, so cmov's extra ALU costs more than the mispredicts it removes
+// (measured; deep trees are the opposite — see routeHeads). Self-contained;
+// included above LeafOps.hpp so routeHeadsRoot can select it. When re-tuning,
+// validate the FULL way-count range, not just powers of 4.
+
+HWY_BEFORE_NAMESPACE();
+namespace hwy {
+namespace HWY_NAMESPACE {
+
+namespace vmm::internal {
+
+namespace kernel {
+namespace way8 {
+
+// Branchy head routing — semantics identical to kernel::routeHeads (loadFrom ->
+// smaller head, ties keep loadFrom), but a real `if` so it stays a DATA BRANCH.
+// It keeps that shape because its callers sit inside the no-if-conversion pin;
+// this leaf header needs (and wants) no pin of its own.
+template <class T>
+HWY_INLINE void routeHeadsBranchy(T*& loadFrom, T*& opposite) {
+    if (*opposite <= *loadFrom) {
+        T* t = loadFrom;
+        loadFrom = opposite;
+        opposite = t;
+    }
+}
+
+}  // namespace way8
+}  // namespace kernel
+
+}  // namespace vmm::internal
+
+}  // namespace HWY_NAMESPACE
+}  // namespace hwy
+HWY_AFTER_NAMESPACE();
+
+// ============================================================================
+//  Types — merge kernel data types
+// ============================================================================
+// RunSpan, the two-state exhaust flag, the Source/Sink compile-time enums, and
+// the persistent per-merger state (InputStream, Merger). No executable code,
+// so this header sits OUTSIDE the no-if-conversion pin the kernels carry.
+HWY_BEFORE_NAMESPACE();
+namespace hwy {
+namespace HWY_NAMESPACE {
+
+namespace vmm::internal {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+template <class D>
+struct RunSpan {
+    using T = hn::TFromD<D>;
+
+    const T* begin = nullptr;
+    const T* end = nullptr;
+
+    [[nodiscard]] constexpr size_t size() const noexcept {
+        return static_cast<size_t>(end - begin);
+    }
+};
+
+// The exhaustion model: one bool per channel — `exhausted` means both inputs
+// drained AND the carry flushed. There is no drain state to track: a paused
+// mid-drain channel is recognized on resume by its cursor sitting on the
+// drained input's end, so the phase is re-derived from the cursors at the
+// rare transitions rather than carried per element through the hot loop. A
+// sentinel-saturated model (pad runs with MAX, no state) is unavailable:
+// leaf runs are merged IN PLACE from the caller's contiguous array — no room
+// for a sentinel between neighbors.
+
+// What a node's pair mergers consume — the ONE leaf/internal distinction, resolved
+// at compile time so each instantiation carries only its own load and drain code.
+//   Leaf:     raw runs — terminal, masked final block when non-W-aligned.
+//   Internal: child streams — refillable, drained only once the child exhausts.
+enum class Source { Leaf, Internal };
+
+// Where a node's join merger writes — the output ACCESS PATTERN, not a tree
+// position (the dual tree's subtree roots stream into recycled batch windows):
+//   Batch:  a bounded, resettable window into the node's own buffer (rotated
+//           steady loop; the fill end is published on exit and every pause
+//           leaves the heads routed for the next activation's load).
+//   Stream: a monotonic cursor advanced across calls (load-at-top, MIN-guard
+//           pinned — what lets a refill-on-exhaust resume cleanly).
+enum class Sink { Batch, Stream };
+
+// One of a node's four input streams.
+//   blockEnd — where the loadable W-block stream ends. Cursors advance in whole
+//              W-blocks and the drained-checks compare == against it. For a leaf
+//              run this is the W-rounded (padded) end; for a child stream, the
+//              child's batch fill end.
+//   realEnd   — where the actual data ends. realEnd < blockEnd only for an
+//               in-place non-W-aligned leaf run, whose short final block the leaf
+//               kernel completes with MAX lanes.
+//   exhausted — whether the producing CHILD finished (internal nodes only; raw
+//               runs have no producer).
+template <class D>
+struct InputStream {
+    using T = hn::TFromD<D>;
+    T* blockEnd = nullptr;
+    T* realEnd = nullptr;
+    bool exhausted = false;
+};
+
+// One binary sub-merger: two routed input cursors feeding one output, plus the
+// carry register and exhaust flag that persist between activations. The Vec
+// member leads so the struct packs without holes; it is MEMORY — the kernels
+// copy it into a local while hot and store it back on pause.
+//
+// THE ROUTED-CURSOR INVARIANT (the one contract every seam upholds): whenever
+// a steady loop can resume, loadFrom already points at the SMALLER head, so
+// the resumed activation loads first and routes later. Enforced at exactly
+// four seams: seedPairCarries (guarded — a sub-W run may sit on its end), the
+// steady loop's own bottom route, reseatPairHead, and refillInputs' trailing
+// route. A cursor sitting AT an input's end is exempt — the drain/refill
+// machinery owns it until a seam re-routes it.
+//
+//   loadFrom/opposite — input cursors under the routed-cursor invariant
+//   carry             — pending carry (DESCENDING under RSwapAD): the W
+//                       largest elements in flight. Seeded by consuming
+//                       opposite's FIRST block — which is why opposite starts
+//                       one block ahead of what the carry holds
+//   out / outEnd      — output begin / current fill end
+//   outCap            — capacity end (outEnd is reset to it before a refill)
+//   exhausted         — this channel finished (both inputs drained, carry flushed)
+template <class D>
+struct Merger {
+    using T = hn::TFromD<D>;
+    using Vec = hn::VFromD<D>;
+    Vec carry{};
+    T* loadFrom = nullptr;
+    T* opposite = nullptr;
+    T* out = nullptr;
+    T* outEnd = nullptr;
+    T* outCap = nullptr;
+    bool exhausted = false;
+
+    // pause — the activation ends here: write the hot state back into the
+    // channel (the mirror of the locals checkout at kernel entry). The root
+    // kernel additionally advances `out`, its output cursor.
+    HWY_INLINE void pause(Vec carry_, T* loadFrom_, T* opposite_) {
+        carry    = carry_;
+        loadFrom = loadFrom_;
+        opposite = opposite_;
+    }
+};
+
+} // namespace vmm::internal
+
+} // namespace HWY_NAMESPACE
+} // namespace hwy
+HWY_AFTER_NAMESPACE();
+
+// ============================================================================
+//  LeafOps — kernel:: leaf/output SIMD primitives (+ DrainPlan)
+// ============================================================================
+// The per-block load/store/route helpers the merge kernels call.
+//
+// Pinned no-if-conversion (GCC): the merge guards are PREDICTABLE multi-term &&
+// chains that GCC's cost model otherwise if-converts into branchless setne+and
+// run every steady iteration (measured ~2%). The same pin spans MergeCore +
+// MergerNode. routeHeads is written as an xor-mask so it stays cmov anyway.
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
+#endif
+
+HWY_BEFORE_NAMESPACE();
+namespace hwy {
+namespace HWY_NAMESPACE {
+
+namespace vmm::internal {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+namespace kernel {
+
+template <class D>
+HWY_INLINE void loadForward(D d, hn::TFromD<D>* block, hn::VFromD<D>& dst) {
+    dst = hn::LoadU(d, block);
+}
+
+// The carry is kept DESCENDING by RSwapAD, so it is loaded/stored reversed.
+template <class D>
+HWY_INLINE void loadCarry(D d, hn::TFromD<D>* block, hn::VFromD<D>& dst) {
+    dst = hn::Reverse(d, hn::LoadU(d, block));
+}
+
+// Output store (temporal StoreU). `storeCarry` additionally reverses the
+// descending carry before storing.
+template <class D>
+HWY_INLINE void storeOut(D d, hn::VFromD<D> src, hn::TFromD<D>* out) {
+    hn::StoreU(src, d, out);
+}
+template <class D>
+HWY_INLINE void storeCarry(D d, hn::VFromD<D> carry, hn::TFromD<D>* out) {
+    storeOut(d, hn::Reverse(d, carry), out);
+}
+
+// Capped root store: the caller's buckets are CONTIGUOUS in `out`, so the root
+// must not overshoot outputEnd into the next bucket. `out` is monotone, so
+// EXACTLY ONE store per merge straddles outputEnd — the predicted branch takes
+// plain StoreU for every in-bounds store and StoreN (a TRUE masked store, no
+// read of the unwritten lanes — race-safe at the seam) only for that straddle.
+// Caps only the store WIDTH; cursor advance and loop guards stay byte-identical
+// to the uncapped form, and the dropped lanes are provably MAX-pad sentinels.
+template <bool cap, class D>
+HWY_INLINE void storeOutRoot(D d, hn::VFromD<D> src, hn::TFromD<D>* out,
+                             hn::TFromD<D>* outputEnd) {
+    if constexpr (cap) {
+        const size_t W = hn::Lanes(d);
+        const bool fullStoreFits = (out + W <= outputEnd);
+        if (fullStoreFits) hn::StoreU(src, d, out);                            // predicted
+        else hn::StoreN(src, d, out, static_cast<size_t>(outputEnd - out));    // final straddle
+    } else {
+        storeOut(d, src, out);
+    }
+}
+template <bool cap, class D>
+HWY_INLINE void storeCarryRoot(D d, hn::VFromD<D> carry, hn::TFromD<D>* out,
+                               hn::TFromD<D>* outputEnd) {
+    storeOutRoot<cap>(d, hn::Reverse(d, carry), out, outputEnd);
+}
+
+// Branchless head routing (the cmov pointer advance of Algorithm 2): point
+// `loadFrom` at the smaller current head, `opposite` at the larger; ties keep
+// loadFrom. Written as a data-flow xor-mask ON PURPOSE: the TU-wide
+// no-if-conversion pin would leave a `?:` here as a ~50/50 data branch
+// (measured: ~2.3x branch mispredicts, saturating bad-speculation on deep
+// trees); pure dataflow folds to cmov regardless of the pin.
+template <class T>
+HWY_INLINE void routeHeads(T*& loadFrom, T*& opposite) {
+    const uintptr_t a  = reinterpret_cast<uintptr_t>(loadFrom);
+    const uintptr_t b  = reinterpret_cast<uintptr_t>(opposite);
+    // swap mask: all-ones when loadFrom must yield, i.e. (*opposite <= *loadFrom).
+    const uintptr_t sw = uintptr_t(0) - uintptr_t(*opposite <= *loadFrom);
+    const uintptr_t delta = (a ^ b) & sw;
+    loadFrom = reinterpret_cast<T*>(a ^ delta);
+    opposite = reinterpret_cast<T*>(b ^ delta);
+}
+
+// Compile-time root-routing selector: branchless by default; branchy ONLY for
+// the odd 8-way subtree root, where the branch measurably wins (see
+// OddWay8Branchy.hpp). The default arm is byte-identical to a direct
+// routeHeads call, so every other instantiation is unchanged.
+template <bool branchyRoot, class T>
+HWY_INLINE void routeHeadsRoot(T*& loadFrom, T*& opposite) {
+    if constexpr (branchyRoot) way8::routeHeadsBranchy(loadFrom, opposite);
+    else                        routeHeads(loadFrom, opposite);
+}
+
+// loadRunTail — read the `liveLanes` real lanes of a run's final block and
+// complete the vector with MAX, WITHOUT touching memory past the run (the run
+// sits in place in the caller's array; over-reading it is out-of-bounds —
+// found by ASan on logen/AVX2). LoadNOr is the ONE Highway op whose contract
+// guarantees that on every target; MaskedLoadOr does not (where masked ops may
+// fault it lowers to a full-width LoadU + blend). Portability comes from the
+// API contract, never from per-target forms. Cold: only a run's final block.
+template <class D>
+HWY_INLINE hn::VFromD<D> loadRunTail(D d, hn::TFromD<D>* block, size_t liveLanes) {
+    using T = hn::TFromD<D>;
+    // Provable at every call site (blockEnd = roundUpToLanes(realEnd), and the
+    // callers only route here on shortTail && atLastBlock): the tail is a
+    // strict sub-vector. Stating it lets the compiler prune LoadNOr's
+    // full-vector and zero-count arms, which our control flow already excludes.
+    [[assume(liveLanes > 0 && liveLanes < hn::Lanes(d))]];
+    const hn::VFromD<D> maxFill = hn::Set(d, std::numeric_limits<T>::max());
+    return hn::LoadNOr(maxFill, d, block, liveLanes);
+}
+
+// Leaf-block load for in-place runs (either of the pair's two runs may end in a
+// short, non-W-aligned final block). `block` is the W-block about to be loaded;
+// a run needs completing only at its LAST block (blockEnd - W, a unique
+// in-range address), and only when its real data falls short of that block's
+// end. Out-of-run lanes read MAX and sort past the kept output.
+template <class D>
+HWY_INLINE void loadLeafMasked(
+    D d, hn::TFromD<D>* block,
+    hn::TFromD<D>* blockEndA, hn::TFromD<D>* realEndA,
+    hn::TFromD<D>* blockEndB, hn::TFromD<D>* realEndB,
+    hn::VFromD<D>& dst
+) {
+    const size_t W = hn::Lanes(d);
+
+    const bool shortTailA   = (realEndA != blockEndA);
+    const bool atLastBlockA = (block == blockEndA - W);
+    const bool shortTailB   = (realEndB != blockEndB);
+    const bool atLastBlockB = (block == blockEndB - W);
+
+    if (shortTailA && atLastBlockA)
+        dst = loadRunTail(d, block, static_cast<size_t>(realEndA - block));
+    else if (shortTailB && atLastBlockB)
+        dst = loadRunTail(d, block, static_cast<size_t>(realEndB - block));
+    else
+        dst = hn::LoadU(d, block);
+}
+
+template <bool mask, class D>
+HWY_INLINE void loadLeaf(D d, hn::TFromD<D>* block,
+                         hn::TFromD<D>* blockEndA, hn::TFromD<D>* realEndA,
+                         hn::TFromD<D>* blockEndB, hn::TFromD<D>* realEndB,
+                         hn::VFromD<D>& dst) {
+    if constexpr (mask) loadLeafMasked(d, block, blockEndA, realEndA, blockEndB, realEndB, dst);
+    else                 dst = hn::LoadU(d, block);
+}
+
+// Masked block load when the block's run is KNOWN (the seed path): same as
+// loadLeafMasked but with a single candidate run. Seed-only, cold.
+template <class D>
+HWY_INLINE void loadLeafMaskedSingleRun(
+    D d, hn::TFromD<D>* block,
+    hn::TFromD<D>* blockEnd, hn::TFromD<D>* realEnd,
+    hn::VFromD<D>& dst
+) {
+    loadLeafMasked(d, block, blockEnd, realEnd, blockEnd, realEnd, dst);
+}
+
+// Drain policy, resolved per call after the hot loop by the variant's
+// `drainPolicy` lambda. Spells out what the shared drain tail in mergeCore does:
+//   shouldDrain    — drain the live side at all? (leaf: always; internal: only
+//                    when the drained child is exhausted, else yield for refill)
+//   oppositeEnd    — the run/buffer end that bounds the live (opposite) side
+//   flushCarry     — emit the pending carry block once the live side is drained?
+//   normalizeSwap  — restore "drained side is loadFrom" by swapping afterwards?
+//                    (leaf is terminal so never; internal always)
+template <class T>
+struct DrainPlan {
+    bool shouldDrain;
+    T*   oppositeEnd;
+    bool flushCarry;
+    bool normalizeSwap;
+};
+
+// The kernel's two injected policy shapes, as compiler-checked contracts
+// (pure compile-time: constraints emit no code). mergeCore's signature names
+// WHAT each callable is instead of taking three anonymous `class F`s.
+//   BlockLoader — fills a vector from a block cursor (plain, masked-leaf, ...)
+//   DrainPolicyFor — resolves how the drain tail must treat a drained side
+template <class F, class D>
+concept BlockLoader = requires(F f, hn::TFromD<D>* block, hn::VFromD<D>& dst) {
+    f(block, dst);
+};
+template <class F, class D>
+concept DrainPolicyFor = requires(F f, hn::TFromD<D>* loadFrom) {
+    { f(loadFrom) } -> std::same_as<DrainPlan<hn::TFromD<D>>>;
+};
+
+} // namespace kernel
+
+} // namespace vmm::internal
+
+} // namespace HWY_NAMESPACE
+} // namespace hwy
+HWY_AFTER_NAMESPACE();
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options   // end no-if-conversion region (see push above)
+#endif
+
+// ============================================================================
+//  MergeCore — kernel:: shared merge skeleton + leaf/internal/root mergers
+// ============================================================================
+// mergeCore (hot loop + drain tail, leaf/internal split via injected lambdas)
+// and the three entry kernels built on it: mergeRunsToBatch,
+// mergeStreamsToBatch, mergeToStream. Same no-if-conversion pin as
+// LeafOps.hpp.
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
+#endif
+
+HWY_BEFORE_NAMESPACE();
+namespace hwy {
+namespace HWY_NAMESPACE {
+
+namespace vmm::internal {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+namespace kernel {
+
+// Shared merge skeleton: the steady hot loop AND the cold drain tail. The
+// leaf/internal split is expressed by three injected call-site lambdas, not a
+// duplicated drain body: `load` (the HOT difference: masked-leaf vs plain),
+// `drainLoad` (the drain-loop load), `drainPolicy(loadFrom) -> DrainPlan`.
+// `m` carries the persistent channel state; registers and cursors are copied
+// into LOCALS here so the hot loop keeps them ZMM-resident past the may_alias
+// output stores (lambdas take them by ref param, never capture), and the
+// channel is written back once on pause.
+template <class D, BlockLoader<D> LoadFn, BlockLoader<D> DrainLoadFn,
+          DrainPolicyFor<D> DrainPolicyFn>
+HWY_INLINE hn::TFromD<D>* mergeCore(
+    D d, Merger<D>& m,
+    hn::TFromD<D>* out,
+    hn::TFromD<D>* blockEndA,
+    hn::TFromD<D>* blockEndB,
+    hn::TFromD<D>** outEndPtr,
+    LoadFn load,
+    DrainLoadFn drainLoad,
+    DrainPolicyFn drainPolicy
+) {
+    using T = hn::TFromD<D>;
+    const size_t W = hn::Lanes(d);
+
+    hn::VFromD<D> carry = m.carry;
+    hn::VFromD<D> block;
+
+    T* outEnd   = *outEndPtr;
+    T* loadFrom = m.loadFrom;
+    T* opposite = m.opposite;
+
+    // Rotated carry-only steady loop, under the ROUTED-CURSOR INVARIANT
+    // (Types.hpp, Merger): every seam into this loop leaves the heads routed,
+    // so the load address is ready the moment an activation resumes — no
+    // route chain on the resume path. Routing swaps the cursors between
+    // runs, so EITHER cursor may sit on EITHER end — all four cursor/end
+    // pairs guard the loop.
+    const bool roomToEmit = (out != outEnd);
+    const bool headsLive  = loadFrom != blockEndA && loadFrom != blockEndB
+                         && opposite != blockEndA && opposite != blockEndB;
+    if (roomToEmit && headsLive) {
+        do {
+            load(loadFrom, block);            // the routed head, primed last time
+            loadFrom += W;
+            RSwapAD(block, carry);            // block -> W smallest, carry -> W largest
+            storeOut(d, block, out);
+            out += W;
+            if (loadFrom == blockEndA || loadFrom == blockEndB
+                || opposite == blockEndA || opposite == blockEndB)
+                break;                        // a head reached an input's end -> tail
+            routeHeads(loadFrom, opposite);   // prime the NEXT load — seam 2 of 4
+        } while (out != outEnd);              // batch still has room
+    }
+
+    // Normalize "the drained side is loadFrom" before resolving the tail.
+    const bool drainedSideIsOpposite =
+        loadFrom != blockEndA && loadFrom != blockEndB
+        && (opposite == blockEndA || opposite == blockEndB);
+    if (drainedSideIsOpposite) std::swap(loadFrom, opposite);
+
+    const bool batchHasRoom = (out != outEnd);
+    if (batchHasRoom) {
+        const DrainPlan<T> plan = drainPolicy(loadFrom);
+        if (plan.shouldDrain) {
+            // No held block: nothing is in flight when a side drains — drain
+            // the live side directly against the carry.
+            while (out != outEnd && opposite != plan.oppositeEnd) {
+                drainLoad(opposite, block);
+                opposite += W;
+                RSwapAD(block, carry);
+                storeOut(d, block, out);
+                out += W;
+            }
+            if (out != outEnd) {
+                if (plan.flushCarry) {
+                    storeCarry(d, carry, out);
+                    out += W;
+                    m.exhausted = true;
+                    outEnd = out;
+                }
+                if (plan.normalizeSwap) std::swap(loadFrom, opposite);
+            }
+        }
+    }
+
+    m.pause(carry, loadFrom, opposite);
+    *outEndPtr = outEnd;
+    return out;
+}
+
+// Leaf pair merge: two raw runs -> the pair's L1 buffer (m.out, fill end
+// m.outEnd). Early-out when the buffer is already full or the pair is exhausted
+// (registers untouched).
+template <bool mask = false, class D>
+HWY_INLINE void mergeRunsToBatch(D d, Merger<D>& m,
+                                    const InputStream<D>& a,
+                                    const InputStream<D>& b) {
+    using T = hn::TFromD<D>;
+
+    const bool batchFull = (m.out == m.outEnd);
+    if (batchFull || m.exhausted) return;
+
+    // Hoist the stream bounds into LOCALS: the lambdas must not read them
+    // through the InputStream references, or the may_alias output stores force
+    // a reload of all four pointers every hot-loop iteration (measured ~5%).
+    T* const blockEndA = a.blockEnd;
+    T* const realEndA  = a.realEnd;
+    T* const blockEndB = b.blockEnd;
+    T* const realEndB  = b.realEnd;
+
+    auto load = [&](T* block, hn::VFromD<D>& dst) {
+        loadLeaf<mask>(d, block, blockEndA, realEndA, blockEndB, realEndB, dst);
+    };
+    // Raw runs are terminal: always drain, always flush, never swap.
+    auto drainPolicy = [&](T* loadFrom) -> DrainPlan<T> {
+        return DrainPlan<T>{
+            .shouldDrain   = true,
+            .oppositeEnd   = (loadFrom == blockEndA) ? blockEndB : blockEndA,
+            .flushCarry    = true,
+            .normalizeSwap = false,
+        };
+    };
+
+    mergeCore(d, m, m.out, blockEndA, blockEndB, &m.outEnd, load, load, drainPolicy);
+}
+
+// Internal merge: two refillable child streams [ends/exhausts given by the
+// caller: InputStreams for a pair refill, the pair channels for a node-level
+// merge] -> out. Early-out publishes the empty batch (*outEndPtr = out) when
+// already exhausted. Returns the fill end.
+template <class D>
+HWY_INLINE hn::TFromD<D>* mergeStreamsToBatch(
+    D d, Merger<D>& m,
+    hn::TFromD<D>* blockEndA,
+    hn::TFromD<D>* blockEndB,
+    bool exhaustedA,
+    bool exhaustedB,
+    hn::TFromD<D>* out,
+    hn::TFromD<D>** outEndPtr
+) {
+    using T = hn::TFromD<D>;
+
+    if (m.exhausted) {
+        *outEndPtr = out;
+        return out;
+    }
+
+    auto load = [&](T* block, hn::VFromD<D>& dst) { loadForward(d, block, dst); };
+    // Refillable children: drain ONLY when the drained child is exhausted (else
+    // yield so the caller refills it), flush iff the other side is exhausted
+    // too, then normalize-swap.
+    auto drainPolicy = [&](T* loadFrom) -> DrainPlan<T> {
+        const bool drainedAForGood = (exhaustedA && loadFrom == blockEndA);
+        const bool drainedBForGood = (exhaustedB && loadFrom == blockEndB);
+        if (drainedAForGood)
+            return DrainPlan<T>{ .shouldDrain   = true,
+                                 .oppositeEnd   = blockEndB,
+                                 .flushCarry    = exhaustedB,
+                                 .normalizeSwap = true };
+        if (drainedBForGood)
+            return DrainPlan<T>{ .shouldDrain   = true,
+                                 .oppositeEnd   = blockEndA,
+                                 .flushCarry    = exhaustedA,
+                                 .normalizeSwap = true };
+        return DrainPlan<T>{ .shouldDrain   = false,
+                             .oppositeEnd   = nullptr,
+                             .flushCarry    = false,
+                             .normalizeSwap = false };
+    };
+
+    return mergeCore(d, m, out, blockEndA, blockEndB, outEndPtr, load, load, drainPolicy);
+}
+
+// Root merge: the channel's two inputs -> m.out, which here is the OUTPUT CURSOR
+// (advances across calls), bounded by outputEnd. What distinguishes it from the
+// batch kernel is the refill contract, not the register set: after advancing,
+// the routing compare reads the guard slot at a drained buffer's end — a MIN
+// sentinel that pins loadFrom at the boundary so the loop exits for a refill
+// (control flow only, never loaded nor emitted). Stores are gated by
+// `output < outputEnd` (`<`, not `!=`: the output total need not be a
+// W-multiple), so the final block may straddle outputEnd into discarded pad,
+// never past the pool.
+template <bool branchyRoot = false, bool cap = false, class D>
+HWY_INLINE void mergeToStream(
+    D d, Merger<D>& m,
+    hn::TFromD<D>* blockEndA,
+    hn::TFromD<D>* blockEndB,
+    bool exhaustedA,
+    bool exhaustedB,
+    hn::TFromD<D>* outputEnd
+) {
+    using T = hn::TFromD<D>;
+    const size_t W = hn::Lanes(d);
+
+    hn::VFromD<D> carry = m.carry;
+    T* loadFrom = m.loadFrom;
+    T* opposite = m.opposite;
+    T* output = m.out;
+    hn::VFromD<D> block;
+
+    // While output remains and loadFrom is not pinned on a drained input's end
+    // (guard kept raw — pinned hot-loop branch, see the file header).
+    while (loadFrom != blockEndA && loadFrom != blockEndB && output < outputEnd) {
+        loadForward(d, loadFrom, block);
+        loadFrom += W;
+        routeHeadsRoot<branchyRoot>(loadFrom, opposite);
+
+        RSwapAD(block, carry);
+        storeOutRoot<cap>(d, block, output, outputEnd);
+        output += W;
+    }
+
+    // Drain the live side against the carry, output-bounded. The two end
+    // cases are mirror images.
+    auto drainTail = [&](T* endOther, bool exhaustedOther) {
+        while (opposite != endOther && output < outputEnd) {
+            loadForward(d, opposite, block);
+            opposite += W;
+            RSwapAD(block, carry);
+            storeOutRoot<cap>(d, block, output, outputEnd);
+            output += W;
+        }
+        const bool allInputConsumed = exhaustedOther;
+        if (allInputConsumed && output < outputEnd) {
+            storeCarryRoot<cap>(d, carry, output, outputEnd);
+            output += W;
+        }
+        std::swap(loadFrom, opposite);
+    };
+
+    const bool outputHasRoom = (output < outputEnd);
+    if (outputHasRoom) {
+        const bool drainedAForGood = (exhaustedA && loadFrom == blockEndA);
+        const bool drainedBForGood = (exhaustedB && loadFrom == blockEndB);
+        if (drainedAForGood)      drainTail(blockEndB, exhaustedB);
+        else if (drainedBForGood) drainTail(blockEndA, exhaustedA);
+    }
+
+    m.pause(carry, loadFrom, opposite);
+    m.out = output;   // the root's output cursor advances across activations
+}
+
+} // namespace kernel
+
+} // namespace vmm::internal
+
+} // namespace HWY_NAMESPACE
+} // namespace hwy
+HWY_AFTER_NAMESPACE();
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options   // end no-if-conversion region (see push above)
+#endif
+// tree/ — the K-way merge tree built on the kernel: the 4-way node, the
+// power-of-4 Tree, and the binary-head DualTree that composes two of them.
+
+// ============================================================================
+//  MergerNode — the 4-way merge node (init/produceBatch/produceStream/refill)
+// ============================================================================
+// One node of the K-way merge tree: three binary mergers + four input streams
+// packed in one struct, with the seed/init/produce/refill methods that drive a
+// 4-way merge. Same no-if-conversion pin as LeafOps.hpp.
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
+#endif
+
+HWY_BEFORE_NAMESPACE();
+namespace hwy {
+namespace HWY_NAMESPACE {
+
+namespace vmm::internal {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+template <class D>
+struct MergerNode {
+    using T = hn::TFromD<D>;
+    using Vec = hn::VFromD<D>;
+
+    // Three binary mergers in one struct (co-located so switching the active
+    // sub-merger never changes objects):
+    //   in[0],in[1] -> ab   -> ab.out (L1 buffer)
+    //   in[2],in[3] -> cd   -> cd.out (L1 buffer)
+    //   ab.out, cd.out -> join -> join.out (node output)
+    // `join` JOINS the two pair streams into the node's output (named so it does
+    // not collide with the tree's root NODE). join.exhausted is the whole node's
+    // state — what the parent's attachChild reads and exhausted() exposes.
+    Merger<D> ab, cd, join;
+    InputStream<D>  in[4];
+    bool maskLeaf = false;  // any in-place non-W-aligned run among the four inputs
+
+    // This node's four children (contiguous span into the tree's node pool;
+    // empty for a leaf-merging node). The refill cascade recurses through this
+    // link — a node refills its own drained children — so the tree never walks
+    // a flat array by index; it just drives the root.
+    std::span<MergerNode> children;
+
+    // A pair VIEW: the binding of one merger with ITS two input streams —
+    // references only, so the node's type-grouped layout (the measured
+    // optimum) is untouched; the compiler dissolves the view. Call sites say
+    // abPair().refill(d) instead of restating the pairing. Behavior that
+    // only makes sense for the trio lives here.
+    struct PairView {
+        Merger<D>&      m;
+        InputStream<D>& a;
+        InputStream<D>& b;
+
+        // Seed the carry from the opposite input (reversed — the descending
+        // carry under RSwapAD). Carry-only kernels hold no other register:
+        // the loadFrom side's first block is loaded by the steady loop
+        // itself, which also masks a sub-W run's single (= final) block.
+        HWY_INLINE void seedCarry(D d, bool maskLeaf) {
+            if (maskLeaf) {
+                kernel::loadLeafMaskedSingleRun(d, m.opposite, b.blockEnd, b.realEnd, m.carry);
+                m.carry = hn::Reverse(d, m.carry);
+            } else {
+                kernel::loadCarry(d, m.opposite, m.carry);
+            }
+            m.opposite += hn::Lanes(d);
+        }
+
+        // Routed-cursor invariant (Types.hpp, Merger), seam 1 of 4: leave the
+        // heads routed for the first fill. Guarded: a sub-W run's opposite
+        // already sits ON its block end after the +W advance — routing it
+        // would read past the run (user memory on in-place leaves), and an
+        // at-end cursor is exempt from the invariant anyway.
+        HWY_INLINE void routeIfLive() {
+            const bool headsLive = m.loadFrom != a.blockEnd && m.loadFrom != b.blockEnd
+                                && m.opposite != a.blockEnd && m.opposite != b.blockEnd;
+            if (headsLive) kernel::routeHeads(m.loadFrom, m.opposite);
+        }
+
+        // Refill the pair's L1 batch from ITS two streams — the single place
+        // where the node-level leaf/internal split lives. Internal pairs
+        // reset the end to capacity first and capture the real fill end (the
+        // kernel only writes the end on full exhaust).
+        template <Source source, bool mask = false>
+        HWY_INLINE void refill(D d) {
+            if constexpr (source == Source::Leaf) {
+                kernel::mergeRunsToBatch<mask>(d, m, a, b);
+            } else {
+                m.outEnd = m.outCap;
+                m.outEnd = kernel::mergeStreamsToBatch(d, m,
+                                                       a.blockEnd, b.blockEnd,
+                                                       a.exhausted, b.exhausted,
+                                                       m.out, &m.outEnd);
+            }
+        }
+
+        // A child input refilled and its batch moved: swing whichever head
+        // sits on the pre-refill frontier onto the fresh batch, then re-route
+        // (routed-cursor invariant, seam 3 of 4).
+        HWY_INLINE void reseatHead(T* oldEnd, T* fresh) {
+            if      (m.loadFrom == oldEnd) m.loadFrom = fresh;
+            else if (m.opposite == oldEnd) m.opposite = fresh;
+            kernel::routeHeads(m.loadFrom, m.opposite);
+        }
+    };
+    HWY_INLINE PairView abPair() { return {ab, in[0], in[1]}; }
+    HWY_INLINE PairView cdPair() { return {cd, in[2], in[3]}; }
+    // The pair fed by child slot 0..3 (0,1 -> ab; 2,3 -> cd).
+    HWY_INLINE PairView pairFeeding(unsigned slot) { return slot < 2 ? abPair() : cdPair(); }
+
+    // Intent messages for the node's output cursor — the tree and DualTree drive
+    // the node through these instead of reaching into `join`'s fields, so "where
+    // this node's output goes" has one owner. Hot loops still touch `join`
+    // directly (same object, no cost).
+    HWY_INLINE void aimOutput(T* begin, T* end) { join.out = begin; join.outEnd = end; }
+    HWY_INLINE T*   outputCursor() const { return join.out; }     // how far output has advanced
+    HWY_INLINE T*   outputBound()  const { return join.outEnd; }  // current output window end
+    HWY_INLINE bool exhausted()    const { return join.exhausted; }
+
+    void initialize(T* const leafBegin[4], T* const leafEnd[4],
+                    T* const l1Buf[2], T* const l1End[2],
+                    T* outputP, T* outputEndP) noexcept {
+        ab.loadFrom = leafBegin[0];  ab.opposite = leafBegin[1];
+        cd.loadFrom = leafBegin[2];  cd.opposite = leafBegin[3];
+
+        // Default: realEnd == blockEnd (no masking); Tree::build overrides
+        // via setLeafReals for in-place non-W-aligned leaf runs.
+        for (unsigned i = 0; i < 4; ++i)
+            in[i] = {.blockEnd = leafEnd[i], .realEnd = leafEnd[i]};
+        maskLeaf = false;
+
+        ab.out = l1Buf[0];  ab.outEnd = ab.outCap = l1End[0];
+        cd.out = l1Buf[1];  cd.outEnd = cd.outCap = l1End[1];
+
+        join.loadFrom = ab.out;
+        join.opposite = cd.out;
+        join.out = outputP;  join.outEnd = join.outCap = outputEndP;
+
+        ab.exhausted = cd.exhausted = join.exhausted = false;
+    }
+
+    // Set the four leaf inputs' real (unpadded) ends; masking fires iff any run
+    // is in-place non-W-aligned. Leaf-level nodes only.
+    HWY_INLINE void setLeafReals(T* const realEnds[4]) noexcept {
+        maskLeaf = false;
+        for (unsigned i = 0; i < 4; ++i) {
+            in[i].realEnd = realEnds[i];
+            maskLeaf |= (realEnds[i] != in[i].blockEnd);
+        }
+    }
+
+    // Publish child `slot` (0..3) into this parent: mirror the child's overall
+    // exhaust state and batch fill end into the matching input stream.
+    HWY_INLINE void attachChild(unsigned slot, const MergerNode& child) {
+        in[slot].exhausted = child.join.exhausted;
+        in[slot].blockEnd = child.join.outEnd;
+    }
+
+    HWY_INLINE void seedPairCarries(D d) {
+        abPair().seedCarry(d, maskLeaf);  abPair().routeIfLive();
+        cdPair().seedCarry(d, maskLeaf);  cdPair().routeIfLive();
+    }
+
+    // 4-bit mask: bit i set iff input i is drained — its pair's cursor, in
+    // EITHER the loadFrom or opposite role, reached the input's block end
+    // (checking both roles closes the opposite-side gap for partial/unequal
+    // runs). The end-taking form lets the per-batch drivers hoist in[].blockEnd
+    // ONCE past the may_alias output stores (they are stable across a do-while;
+    // only the post-return reseat advances them).
+    [[nodiscard]] HWY_INLINE uint8_t emptyMaskFrom(T* in0End, T* in1End,
+                                                   T* in2End, T* in3End) const {
+        auto drained = [](const Merger<D>& s, T* end) {
+            return unsigned(s.loadFrom == end || s.opposite == end);
+        };
+        return static_cast<uint8_t>(
+                  drained(ab, in0End)      | drained(ab, in1End) << 1
+                | drained(cd, in2End) << 2 | drained(cd, in3End) << 3);
+    }
+    [[nodiscard]] HWY_INLINE uint8_t emptyMask() const {
+        return emptyMaskFrom(in[0].blockEnd, in[1].blockEnd,
+                             in[2].blockEnd, in[3].blockEnd);
+    }
+
+    template <Source source, bool mask = false>
+    HWY_INLINE void refillPairs(D d) {
+        abPair().template refill<source, mask>(d);
+        cdPair().template refill<source, mask>(d);
+    }
+
+    // Seed the join merger's carry from its (non-empty) cd-side L1 input.
+    // Split out from init because the tree-root init drives the buffers
+    // non-empty BEFORE seeding the carry.
+    void seedJoinCarry(D d) {
+        kernel::loadCarry(d, join.opposite, join.carry);
+        join.opposite += hn::Lanes(d);
+    }
+
+    // One init for the (source, sink) grid — what a fixed-K tree writes as
+    // separate per-role init functions. Seed the pair carries, run the first
+    // pair fills, then seed the join carry — EXCEPT Stream+Internal: with
+    // arbitrary/partial child buffers either L1 buffer can come up EMPTY from
+    // this one-shot fill, and a carry seeded from an empty buffer would read
+    // the MIN guard; driveInitAsRoot first drives both non-empty, then seeds.
+    template <Source source, Sink sink>
+    void init(D d) {
+        seedPairCarries(d);
+        // Leaf fills dispatch ONCE on maskLeaf (constant, perfectly-predicted
+        // branch per merge); internal fills capture the actual fill end so a
+        // partial first batch does not leave outEnd stale at capacity.
+        if constexpr (source == Source::Leaf) {
+            if (maskLeaf) refillPairs<source, true>(d);
+            else          refillPairs<source, false>(d);
+        } else {
+            refillPairs<source>(d);
+        }
+        if constexpr (sink == Sink::Batch || source == Source::Leaf) seedJoinCarry(d);
+    }
+
+    // refillInputs — refill whichever join input (loadFrom and/or opposite)
+    // reached its L1 buffer end, then re-route the heads. The opposite side
+    // mirrors loadFrom (a no-op for equal full chunks; required for unequal/
+    // tiny runs, where the carry seed can leave `opposite` on its end). The
+    // pair gates (batch frontier + exhaust state) are read fresh here each
+    // call and handed back through the out-params so neither the refills nor
+    // the caller's kernel call re-read the four struct fields past the
+    // may_alias stores (measured load overhead — this path runs ~every 2
+    // output blocks, L1 = 2 SIMD blocks). THIS SEAM IS THE MEASURED OPTIMUM
+    // (ledger, pass 3): one driveJoin<Sink> re-measured +0.6% wall deep with
+    // clean methodology, and hoisting the gates across iterations was wall-
+    // neutral but +724 static insns of spill traffic. HWY_FLATTEN keeps the
+    // refill lambda inlined (~1 call/block otherwise).
+    template <Source source, bool mask = false, bool branchyRoot = false>
+    HWY_INLINE HWY_FLATTEN void refillInputs(D d,
+                                             T*& abFrontier, T*& cdFrontier,
+                                             bool& abExhausted, bool& cdExhausted) {
+        abFrontier = ab.outEnd; cdFrontier = cd.outEnd;
+        abExhausted = ab.exhausted; cdExhausted = cd.exhausted;
+        auto refillIfDrained = [&](T*& head) {
+            const bool abDrained = head == abFrontier && !abExhausted;
+            const bool cdDrained = head == cdFrontier && !cdExhausted;
+            if (abDrained) {
+                abPair().template refill<source, mask>(d);  head = ab.out;
+                abFrontier = ab.outEnd; abExhausted = ab.exhausted;
+            } else if (cdDrained) {
+                cdPair().template refill<source, mask>(d);  head = cd.out;
+                cdFrontier = cd.outEnd; cdExhausted = cd.exhausted;
+            }
+        };
+        refillIfDrained(join.loadFrom);
+        refillIfDrained(join.opposite);
+        kernel::routeHeadsRoot<branchyRoot>(join.loadFrom, join.opposite);   // routed-cursor invariant, seam 4 of 4
+    }
+
+    // Produce one batch into the node's output buffer: drive the join merger
+    // until the batch is full or it must yield. An Internal source yields
+    // whenever a child input empties — the returned 4-bit mask tells the caller
+    // which children to refill before re-calling. A Leaf source's inputs are
+    // terminal (mask stays 0). Publishes the fill end in join.outEnd.
+    template <Source source, bool mask = false>
+    HWY_INLINE uint8_t produceBatchLoop(D d) {
+        T* out          = join.out;      // local cursor; join.out stays at the batch start
+        T* outWindowEnd = join.outCap;   // shrinkable fill window end
+        uint8_t childEmpty = 0;
+
+        // in[].blockEnd are stable across the do-while (only the post-return
+        // reseat advances them) — hoist once past the may_alias stores.
+        [[maybe_unused]] T* const in0End = in[0].blockEnd; [[maybe_unused]] T* const in1End = in[1].blockEnd;
+        [[maybe_unused]] T* const in2End = in[2].blockEnd; [[maybe_unused]] T* const in3End = in[3].blockEnd;
+
+        do {
+            T* abFrontier; T* cdFrontier; bool abExhausted; bool cdExhausted;
+            refillInputs<source, mask>(d, abFrontier, cdFrontier, abExhausted, cdExhausted);
+            out = kernel::mergeStreamsToBatch(d, join,
+                            abFrontier, cdFrontier, abExhausted, cdExhausted,
+                            out, &outWindowEnd);
+            if constexpr (source == Source::Internal)
+                childEmpty = emptyMaskFrom(in0End, in1End, in2End, in3End);
+        } while (childEmpty == 0 && out < outWindowEnd);
+
+        join.outEnd = out;   // publish the fill end
+        return childEmpty;
+    }
+
+    // Drive the join merger writing the FINAL output stream (join.out IS the
+    // advancing output cursor, bounded by join.outEnd). Same yield contract as
+    // produceBatchLoop. Shallow roots route branchy (measured — see
+    // OddWay8Branchy.hpp): the standalone WAY=4 root and the odd 8-way subtree
+    // root; deep roots route branchless.
+    template <Source source, bool mask = false, bool cap = false>
+    HWY_INLINE uint8_t produceStreamLoop(D d) {
+        constexpr bool branchyRoot = (source == Source::Leaf);
+        uint8_t childEmpty = 0;
+
+        // in[].blockEnd stable across the do-while — hoist once.
+        [[maybe_unused]] T* const in0End = in[0].blockEnd; [[maybe_unused]] T* const in1End = in[1].blockEnd;
+        [[maybe_unused]] T* const in2End = in[2].blockEnd; [[maybe_unused]] T* const in3End = in[3].blockEnd;
+
+        do {
+            T* abFrontier; T* cdFrontier; bool abExhausted; bool cdExhausted;
+            refillInputs<source, mask, branchyRoot>(d, abFrontier, cdFrontier, abExhausted, cdExhausted);
+            kernel::mergeToStream<branchyRoot, cap>(d, join,
+                            abFrontier, cdFrontier,
+                            abExhausted, cdExhausted, join.outEnd);
+            if constexpr (source == Source::Internal)
+                childEmpty = emptyMaskFrom(in0End, in1End, in2End, in3End);
+        } while (childEmpty == 0 && join.out < join.outEnd);
+
+        return childEmpty;
+    }
+
+    // produceBatch / produceStream — the two intents the tree drives a node with.
+    // Each resolves the runtime `maskLeaf` flag to the compile-time `mask`
+    // template ONCE per call (a runtime branch inside the hot loop instead was
+    // measured 40->70 ops).
+    template <Source source>
+    uint8_t produceBatch(D d) {
+        if constexpr (source == Source::Leaf) {
+            if (maskLeaf) return produceBatchLoop<source, true>(d);
+        }
+        return produceBatchLoop<source, false>(d);
+    }
+    template <Source source, bool cap = false>
+    uint8_t produceStream(D d) {
+        if constexpr (source == Source::Leaf) {
+            if (maskLeaf) return produceStreamLoop<source, true, cap>(d);
+        }
+        return produceStreamLoop<source, false, cap>(d);
+    }
+
+    // Re-fill whichever of the join's L1 buffers is currently EMPTY, continuing
+    // from the present child cursors (an already-produced batch is never
+    // overwritten). Returns whether ANY input was empty-and-refillable — the
+    // root-init drive loops on exactly that fact. The caller reads the
+    // resulting child state via emptyMask() (command/query split).
+    bool refillEmptyJoinInputs(D d) {
+        const bool abEmptyAndRefillable =
+            ab.outEnd == ab.out && !ab.exhausted;
+        const bool cdEmptyAndRefillable =
+            cd.outEnd == cd.out && !cd.exhausted;
+        if (abEmptyAndRefillable) {
+            abPair().template refill<Source::Internal>(d);  join.loadFrom = ab.out;
+        }
+        if (cdEmptyAndRefillable) {
+            cdPair().template refill<Source::Internal>(d);  join.opposite = cd.out;
+        }
+        return abEmptyAndRefillable || cdEmptyAndRefillable;
+    }
+
+    // -- refill cascade (tree traversal): a node refills its OWN drained
+    //    children, recursively, through the `children` link.
+
+    // refill — make this node's output non-empty again. A leaf-merging node
+    // re-merges raw runs; an internal node re-merges its two L1 buffers, then
+    // refills whichever of its children drained.
+    void refill(D d) {
+        if (children.empty()) { produceBatch<Source::Leaf>(d); return; }  // leaf: raw runs
+        reseatDrainedChildren(d, produceBatch<Source::Internal>(d));
+    }
+
+    // childDrained — bit `slot` of the mask produceBatch/produceStream return:
+    // child `slot` reached its input end during the merge and needs a refill.
+    HWY_INLINE static bool childDrained(uint8_t drainedMask, unsigned slot) {
+        return (drainedMask >> slot) & 1u;
+    }
+
+    // reseatPairHead — child `slot` just refilled: its batch moved; the
+    // feeding pair swings its head and re-routes (PairView::reseatHead).
+    HWY_INLINE void reseatPairHead(unsigned slot, T* oldEnd, T* fresh) {
+        pairFeeding(slot).reseatHead(oldEnd, fresh);
+    }
+
+    // reseatDrainedChildren — walk the four children once: refill each one the
+    // merge drained (unless already exhausted), swing the pair head onto its
+    // fresh output, and republish its end + exhaust. Read AFTER the refill,
+    // in[slot].blockEnd is still the pre-refill frontier (refill mutates the
+    // child; only attachChild below republishes it) — reading it late keeps the
+    // value out of a register across the recursive call.
+    void reseatDrainedChildren(D d, uint8_t drainedMask) {
+        for (unsigned slot = 0; slot < 4; ++slot) {
+            if (childDrained(drainedMask, slot) && !children[slot].exhausted()) {
+                children[slot].refill(d);
+                reseatPairHead(slot, /*oldEnd=*/in[slot].blockEnd,
+                               /*fresh=*/children[slot].outputCursor());
+            }
+            attachChild(slot, children[slot]);   // republish this child's end + exhaust
+        }
+    }
+
+    // stepAsRoot — one root batch (this node IS the tree root, WAY>=16): produce
+    // a batch of FINAL output, then refill/reseat whichever children drained.
+    template <bool cap = false>
+    void stepAsRoot(D d) {
+        reseatDrainedChildren(d, produceStream<Source::Internal, cap>(d));
+    }
+
+    // driveInitAsRoot — root init (WAY>=16): fill the root's two L1 buffers,
+    // then drive both non-empty via the steady cascade BEFORE seeding the carry
+    // (a small, refillable child may have produced only the block the pair seed
+    // consumed). Terminating: the leaf level always yields a block or exhausts.
+    void driveInitAsRoot(D d) {
+        init<Source::Internal, Sink::Stream>(d);
+        while (refillEmptyJoinInputs(d)) {
+            uint8_t drained = emptyMask();
+            if (drained == 0) break;           // nothing refillable; exhaust settles below
+            reseatDrainedChildren(d, drained);
+        }
+        seedJoinCarry(d);
+    }
+
+};
+
+} // namespace vmm::internal
+
+} // namespace HWY_NAMESPACE
+} // namespace hwy
+HWY_AFTER_NAMESPACE();
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options   // end no-if-conversion region (see push above)
+#endif
+
+// ============================================================================
+//  Tree — pool/buffer sizing + the Tree (power-of-4) merge tree
+// ============================================================================
+// The shared sizing/allocation prelude and the Tree class: a power-of-4
+// tree that owns its pool, its flat node array, and the root drive over the
+// node graph. Pinned no-if-conversion: the refill cascade is the short-run hot
+// path and inlines the node kernels (same rationale as LeafOps.hpp).
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
+#endif
+
+HWY_BEFORE_NAMESPACE();
+namespace hwy {
+namespace HWY_NAMESPACE {
+
+namespace vmm::internal {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+// Pool-base alignment. HWY_ALIGNMENT (>= vector width and >= cache line on
+// every Highway target) covers both needs: vector-width alignment for the block
+// stores, and no W-block access split across cache lines.
+inline constexpr size_t poolAlign = HWY_ALIGNMENT;
+
+// std::vector allocator that (a) default-initializes — scalars stay
+// UNINITIALIZED, skipping the multi-MB zero-fill per merge; the pool is fully
+// written before it is read — and (b) returns poolAlign-aligned storage.
+template <class U>
+struct DefaultInitAllocator {
+    using value_type = U;
+    DefaultInitAllocator() noexcept = default;
+    template <class V>
+    DefaultInitAllocator(const DefaultInitAllocator<V>&) noexcept {}
+
+    U* allocate(size_t n) {
+        return static_cast<U*>(
+            ::operator new(n * sizeof(U), std::align_val_t{poolAlign}));
+    }
+    void deallocate(U* p, size_t) noexcept {
+        ::operator delete(p, std::align_val_t{poolAlign});
+    }
+
+    // The one override that earns its keep: default-init (NOT value-init) on a
+    // no-arg construct. Everything else falls through to allocator_traits.
+    template <class V>
+    void construct(V* p) noexcept(std::is_nothrow_default_constructible_v<V>) {
+        ::new (static_cast<void*>(p)) V;
+    }
+
+    template <class V>
+    bool operator==(const DefaultInitAllocator<V>&) const noexcept { return true; }
+};
+
+// ---------------------------------------------------------------------------
+// Buffer size helpers (runtime, Highway-aware)
+// ---------------------------------------------------------------------------
+
+// Fixed, tuned intermediate buffer sizes; a runtime cache-/problem-aware rule
+// did NOT beat them. The env overrides exist solely so mergeSizeSweep can re-map
+// the response surface on a new machine; read exactly once into this snapshot.
+struct BufferOverrides {
+    size_t l1;   // items, 0 = use the tuned default
+    size_t l2;
+};
+inline const BufferOverrides& bufferOverrides() {
+    static const BufferOverrides cfg = [] {
+        auto env = [](const char* name) -> size_t {
+            const char* v = std::getenv(name);
+            return v ? static_cast<size_t>(std::strtoull(v, nullptr, 0)) : 0;
+        };
+        return BufferOverrides{env("MS_L1_ITEMS"), env("MS_L2_ITEMS")};
+    }();
+    return cfg;
+}
+
+// L1 buffer (odd intermediate levels + the join inputs). Must stay hot in L1;
+// growing it only hurts (measured). Do NOT scale this up.
+template <class D>
+size_t computeL1BufferItems(D d) {
+    if (size_t o = bufferOverrides().l1) return std::max(o, hn::Lanes(d));
+    return std::max(size_t{2} * hn::Lanes(d), size_t{32});
+}
+
+// L2 buffer (even intermediate levels), in ITEMS. The 256 is a LANES MULTIPLIER
+// (256 vectors), NOT a run/bucket count — do not conflate it with WAY. Tuned to
+// 4096: fewer refills = fewer DRAM passes; saturates ~4096-8192. The tree has NO
+// hard run-count cap (WAY = next pow-4 >= runs, all buffers dynamic) — beyond
+// the measured range (~256 runs) it is untuned, not limited.
+template <class D>
+size_t computeL2BufferItems(D d) {
+    if (size_t o = bufferOverrides().l2) return std::max(o, hn::Lanes(d));
+    return std::max(size_t{256} * hn::Lanes(d), size_t{4096});
+}
+
+// Output-overshoot slack for an UNCAPPED root drive (streaming-pull path and the
+// dual tree's subtree batch buffers, which overshoot into their own pool slack instead
+// of masking). The roots are `<`-bounded, so the final block straddles by at
+// most W-1; two vectors is the conservative floor. (The capped external-dest
+// path needs no slack.)
+template <class D>
+size_t mergeRunsToBufferTailItems(D d) {
+    return size_t{2} * hn::Lanes(d);
+}
+
+// ---------------------------------------------------------------------------
+// Tree-geometry helpers — name the arithmetic that sizes and wires a 4-ary tree
+// of 4-way nodes, so build() reads as its narration. All build-time.
+// ---------------------------------------------------------------------------
+
+// WAY, the tree's fan-out: the smallest power of four covering the runs.
+inline unsigned nextPowerOfFour(size_t runs) {
+    unsigned way = 4;
+    while (way < runs) way *= 4;
+    return way;
+}
+
+// Nodes in a tree of `levels` 4-way levels: 1 + 4 + ... + 4^(levels-1)
+// = (4^levels - 1) / 3  (1, 5, 21, 85 for 1..4 levels).
+inline unsigned fourAryNodeCount(unsigned levels) {
+    return ((1u << (2u * levels)) - 1u) / 3u;
+}
+
+// Nodes on the k-th 4-way level (k = 0 is the root level): 4^k.
+inline unsigned fourwayLevelWidth(unsigned level) {
+    return 1u << (2u * level);
+}
+
+// Flat 4-ary node layout (root = node 0, node n's four children = 4n+1..4n+4):
+// step from a node to its parent and to the child slot it fills there.
+inline unsigned parentOf(unsigned nodeIdx)     { return (nodeIdx - 1) / 4; }
+inline unsigned slotInParent(unsigned nodeIdx) { return (nodeIdx - 1) % 4; }
+
+// Round a count up to a whole number of SIMD blocks (W lanes): cursors advance
+// in whole W-blocks, so run and buffer ends are W-rounded.
+inline size_t roundUpToLanes(size_t items, size_t W) {
+    return (items + W - 1) / W * W;
+}
+
+// ===========================================================================
+// Tree — a power-of-4 (WAY) merge tree over already-sorted runs. It OWNS
+// its buffer pool, its flat node array, and the tree geometry; the refill
+// cascade itself lives on the NODE (a node refills its own drained children
+// through its `children` link), so the tree just builds the graph and drives
+// the root: to completion with run(), or one root batch at a time via
+// step()/pull() (streaming). The dual tree (DualTree) composes two of these
+// under a binary head.
+// ===========================================================================
+template <class D>
+class Tree {
+    using T   = hn::TFromD<D>;
+    using Node = MergerNode<D>;
+
+public:
+    Tree() = default;   // default-built; DualTree holds two, filled by build
+
+    // Build a WAY=next-power-of-4(runs.size()) tree over `runs`. Non-null
+    // `externalOut`: the root writes the merged output straight there;
+    // otherwise it fills an owned pool region drained by step()/output().
+    // `capTail` masks the root's final straddling store exactly at outputEnd
+    // (external contiguous dest) instead of overshooting into pad.
+    // Precondition: runs.size() >= 2.
+    Tree(D d, const std::vector<RunSpan<D>>& runs,
+              T* externalOut = nullptr, bool capTail = false) { build(d, runs, externalOut, capTail); }
+
+    // driveTo — THE production primitive: advance the root's output cursor to
+    // at least `bound` (a floor within the aimed window; production is
+    // batch-granular, so the cursor may overshoot it). A WAY==4 tree's root IS
+    // a leaf-merging node — terminal inputs never yield, so one call produces
+    // its whole aimed window; a deeper root produces one batch per step.
+    // run/pull (and the dual tree's Subtree::recycle, via aim+run) are adapters
+    // that only choose the bound.
+    template <bool cap = false>
+    void driveTo(T* bound) {
+        Node& r = nodeStore[0];
+        if (r.children.empty()) {
+            if (r.outputCursor() < bound) r.template produceStream<Source::Leaf, cap>(tag);
+            return;
+        }
+        while (r.outputCursor() < bound) r.template stepAsRoot<cap>(tag);
+    }
+
+    // Drive the root to its current output bound. cap masks the final store at
+    // outputEnd (external dest) vs overshooting into pool slack (pull).
+    template <bool cap = false>
+    void run() { driveTo<cap>(root().outputBound()); }
+
+    // Re-aim the root's output window to [out, end) — the dual tree recycles a
+    // small batch buffer per side, driving one bounded window at a time.
+    HWY_INLINE void aimRoot(T* out, T* end) { root().aimOutput(out, end); }
+
+    // pull — streaming consumption: copy up to maxItems already-produced items
+    // into `out`, driving the root past the served frontier as needed.
+    // `produced` (caller-owned) counts items handed out across pulls. Requires
+    // an internal output buffer (no external dest). Returns items served.
+    size_t pull(T* out, size_t maxItems, size_t& produced) {
+        const size_t totalN = total;
+        size_t served = 0;
+        while (served < maxItems && produced < totalN) {
+            // Produced into the buffer but not yet handed out.
+            const size_t buffered =
+                std::min<size_t>(root().outputCursor() - outBuffer, totalN);
+            if (buffered > produced) {
+                const size_t take = std::min(buffered - produced, maxItems - served);
+                std::memcpy(out + served, outBuffer + produced, take * sizeof(T));
+                produced += take;
+                served   += take;
+                continue;
+            }
+            // Buffer drained to `produced` — produce at least one item past the
+            // served frontier (bound <= outputEnd since produced < totalN; the
+            // root's overshoot slack makes the bound always reachable).
+            driveTo(outBuffer + produced + 1);
+        }
+        return served;
+    }
+
+    HWY_INLINE T*     outputCursor()     { return root().outputCursor(); }  // how far the root has produced
+    HWY_INLINE size_t totalItems() const { return total; }
+    HWY_INLINE T*          output()           { return outBuffer; }
+    HWY_INLINE T*          outputEnd()        { return outBuffer + total; }
+
+private:
+    HWY_INLINE Node& root() { return nodeStore[0]; }
+
+    // build — plan the pool, allocate + paint guards, wire the node graph,
+    // and prime it bottom-up. On return the tree produces from output().
+    //
+    // Pool layout is PER NODE, in node order (root first, then each level
+    // left-to-right); every buffer is followed by a W pad:
+    //   node 0:   [ ab | cd ]            output = dest or the pool tail
+    //   node n>0: [ ab | cd | batch ]    batch = what the parent reads
+    // then the shared MAX sentinel block and (no external dest) the output.
+    // Leaf runs are merged IN PLACE from the caller's memory — no pool space.
+    void build(D d, const std::vector<RunSpan<D>>& runs, T* externalOut, bool capTail) {
+        tag = d;
+        total = 0;
+        for (const RunSpan<D>& run : runs) total += run.size();
+
+        // ---- Geometry: a 4-ary tree of 4-way nodes (nothing persisted — the
+        // drive paths read the node graph) ------------------------------------
+        const unsigned way       = nextPowerOfFour(runs.size());
+        const unsigned depths    = static_cast<unsigned>(std::bit_width(way)) / 2;
+        const unsigned nodeCount = fourAryNodeCount(depths);
+        const unsigned leafNodes = fourwayLevelWidth(depths - 1);
+
+        // ---- Buffer sizing ---------------------------------------------------
+        // Two sizes cover the whole tree: every node's ab/cd pair buffers
+        // (tuned L1) and every non-root node's batch buffer (tuned L2). Both
+        // are capped by the problem: no buffer needs more capacity than the
+        // stream, and the guard fill below scales with pool CAPACITY, so small
+        // buckets on wide trees cap at ~3*total/way (ledger: uncapped, the fill
+        // dwarfed the merge 5-10x; the floor stays above the WAY>64 guard-leak
+        // edge, and the cap is GLOBAL to preserve the L2>L1 relationship).
+        const size_t W        = hn::Lanes(d);
+        const size_t pad      = W;   // per-buffer SIMD over-read guard
+        const size_t l1BufN   = computeL1BufferItems(d);
+        const size_t l2BufN   = computeL2BufferItems(d);
+        const size_t bufFloor = std::max(size_t{2} * W, size_t{32});
+        const size_t fillCap  =
+            std::min(roundUpToLanes(total, W),                             // the stream
+                     std::max(std::max(l2BufN / 8, bufFloor),              // leak-safe floor
+                              roundUpToLanes(3 * total / way, W)));       // ~data share
+        auto capped = [&](size_t tuned) {
+            return std::clamp(fillCap, std::min(bufFloor, tuned), tuned);
+        };
+        const size_t pairBufN  = capped(l1BufN);
+        const size_t batchBufN = capped(l2BufN);
+
+        // ---- Pool plan: closed-form offsets (all non-root regions are equal) -
+        const size_t pairRegion = 2 * (pairBufN + pad);           // [ab|cd]
+        const size_t nodeRegion = pairRegion + batchBufN + pad;   // + [batch]
+        auto regionOf = [&](unsigned n) -> size_t {
+            return (n == 0) ? 0 : pairRegion + (n - 1) * nodeRegion;
+        };
+        const size_t sentinelOfs = regionOf(nodeCount);   // one past the last node
+        const size_t outputOfs   = sentinelOfs + W + pad;
+        const size_t outSlack    = mergeRunsToBufferTailItems(d);
+        const bool hasExternal = (externalOut != nullptr);
+        const size_t poolItems =
+            outputOfs + (hasExternal ? size_t{0} : total + outSlack);
+        pool.resize(poolItems);   // default-init: no redundant zero-fill
+        T* const poolBase      = pool.data();
+        T* const sentinelBlock = poolBase + sentinelOfs;
+
+        // ---- Guards: ROLE-based ----------------------------------------------
+        // MIN in the root's two pair buffers — the root is the only load-at-top
+        // merger; its guard must WIN the routing compare so the head pins at
+        // the boundary for a refill (control flow only, never loaded). MAX in
+        // every deeper buffer and the sentinel block — load-at-bottom drains DO
+        // load guard slots as data; MAX bubbles to the discarded tail.
+        const T MIN = std::numeric_limits<T>::lowest();
+        const T MAX = std::numeric_limits<T>::max();
+        std::fill(poolBase, poolBase + pairRegion, MIN);
+        std::fill(poolBase + pairRegion, poolBase + outputOfs, MAX);
+
+        // ---- Output: the caller's buffer or the pool tail ---------------------
+        outBuffer = hasExternal ? externalOut : poolBase + outputOfs;
+        // Guard the overshoot slack — SKIPPED when capping (the dest tail is
+        // the next contiguous bucket; the capped root never overshoots it).
+        if (!capTail)
+            std::fill(outBuffer + total, outBuffer + total + outSlack, MAX);
+
+        // ---- Leaf slots: in-place runs; empty and padding slots alias the
+        // sentinel block (an exhausted-from-the-start input; reads only) -------
+        std::vector<T*> leafBegin(way, sentinelBlock);
+        std::vector<T*> leafEnd  (way, sentinelBlock + W);
+        std::vector<T*> leafReal (way, sentinelBlock + W);
+        for (size_t s = 0; s < runs.size(); ++s) {
+            if (runs[s].size() == 0) continue;              // keep the sentinel slot
+            T* base = const_cast<T*>(runs[s].begin);        // sound: leaves are read-only
+            leafBegin[s] = base;
+            leafEnd[s]   = base + roundUpToLanes(runs[s].size(), W);
+            leafReal[s]  = base + runs[s].size();
+        }
+
+        // ---- Wire the node graph ----------------------------------------------
+        auto abOf    = [&](unsigned n) { return poolBase + regionOf(n); };
+        auto cdOf    = [&](unsigned n) { return abOf(n) + pairBufN + pad; };
+        auto batchOf = [&](unsigned n) { return cdOf(n) + pairBufN + pad; };
+
+        nodeStore.resize(nodeCount);   // 0-based: root at [0], node n's children at 4n+1..4n+4
+        const unsigned firstLeafNode = nodeCount - leafNodes;
+
+        for (unsigned n = 0; n < nodeCount; ++n) {
+            const bool isLeafNode = (n >= firstLeafNode);
+
+            T* pairBuf[2] = { abOf(n), cdOf(n) };
+            T* pairEnd[2] = { pairBuf[0] + pairBufN, pairBuf[1] + pairBufN };
+            T* outP       = (n == 0) ? outBuffer         : batchOf(n);
+            T* outEndP    = (n == 0) ? outBuffer + total : batchOf(n) + batchBufN;
+
+            // Inputs: the four leaf slots, or the four children's batch buffers.
+            T* ins[4]; T* insEnd[4];
+            for (unsigned c = 0; c < 4; ++c) {
+                if (isLeafNode) {
+                    const unsigned slot = 4 * (n - firstLeafNode) + c;
+                    ins[c] = leafBegin[slot];      insEnd[c] = leafEnd[slot];
+                } else {
+                    const unsigned child = 4 * n + 1 + c;
+                    ins[c] = batchOf(child);       insEnd[c] = batchOf(child) + batchBufN;
+                }
+            }
+
+            nodeStore[n].initialize(ins, insEnd, pairBuf, pairEnd, outP, outEndP);
+            if (isLeafNode)
+                nodeStore[n].setLeafReals(&leafReal[4 * (n - firstLeafNode)]);
+            else
+                nodeStore[n].children = std::span<Node>(nodeStore).subspan(4u * n + 1, 4);
+        }
+
+        primeBottomUp(d, depths);
+    }
+
+    // primeBottomUp — the initialization sequence: leaf-merging nodes first
+    // (each produces its first batch and publishes into its parent), then the
+    // internal levels, then the root drive. In the flat root-first layout,
+    // level k occupies [fourAryNodeCount(k), fourAryNodeCount(k+1)).
+    void primeBottomUp(D d, unsigned depths) {
+        if (depths == 1) {   // a single node is both leaf-merger and root
+            nodeStore[0].template init<Source::Leaf, Sink::Stream>(d);
+            return;
+        }
+
+        auto level = [](unsigned k) {
+            return std::views::iota(fourAryNodeCount(k), fourAryNodeCount(k + 1))
+                 | std::views::reverse;
+        };
+
+        for (unsigned idx : level(depths - 1)) {
+            nodeStore[idx].template init<Source::Leaf, Sink::Batch>(d);
+            nodeStore[idx].template produceBatch<Source::Leaf>(d);
+            nodeStore[parentOf(idx)].attachChild(slotInParent(idx), nodeStore[idx]);
+        }
+
+        for (unsigned lvl = depths - 2; lvl > 0; --lvl) {
+            for (unsigned idx : level(lvl)) {
+                nodeStore[idx].template init<Source::Internal, Sink::Batch>(d);
+                nodeStore[idx].template produceBatch<Source::Internal>(d);
+                // A one-shot fill can hand up an EMPTY first batch when a
+                // small, refillable child drains mid-fill — re-run the cascade
+                // until the node yields a batch or truly exhausts, so no parent
+                // ever seeds its carry from a MIN guard slot.
+                while (nodeStore[idx].outputCursor() == nodeStore[idx].outputBound()
+                       && !nodeStore[idx].exhausted()) {
+                    nodeStore[idx].refill(d);
+                }
+                nodeStore[parentOf(idx)].attachChild(slotInParent(idx), nodeStore[idx]);
+            }
+        }
+
+        nodeStore[0].driveInitAsRoot(d);
+    }
+
+    // Owned state. The nodes and their `children` spans all point into
+    // nodeStore's buffer, which keeps its addresses across a move, so a
+    // moved-from Tree stays valid — DualTree moves two of these in.
+    D           tag{};
+    std::vector<T, DefaultInitAllocator<T>> pool;
+    std::vector<Node>  nodeStore;
+    T*          outBuffer = nullptr;
+    size_t total     = 0;
+};
+
+} // namespace vmm::internal
+
+} // namespace HWY_NAMESPACE
+} // namespace hwy
+HWY_AFTER_NAMESPACE();
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options   // end no-if-conversion region (see push above)
+#endif
+
+// ============================================================================
+//  DualTree — the binary-head merge tree (8/32/128-way)
+// ============================================================================
+// A run count whose power-of-2 ceiling is an ODD exponent would waste a whole
+// binary level as padding in a pure power-of-4 tree. DualTree instead splits the
+// runs into two balanced power-of-4 Trees joined by one binary head; every Tree
+// invariant (masked leaves, per-WAY caps) is inherited unchanged. Same
+// no-if-conversion pin. The odd/even decision itself lives at the entry
+// (useDualTree in Entry.hpp), not here — this type only builds the shape.
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
+#endif
+
+HWY_BEFORE_NAMESPACE();
+namespace hwy {
+namespace HWY_NAMESPACE {
+
+namespace vmm::internal {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+// ===========================================================================
+// DualTree — two balanced HALF-WAY power-of-4 subtrees under a single binary
+// head. Each half produces its output one small RECYCLED batch at a time
+// (cache-resident, re-driven on demand); the head merges the two batch streams
+// into the final output, so the halves are never fully materialized.
+// ===========================================================================
+template <class D>
+class DualTree {
+    using T = hn::TFromD<D>;
+
+public:
+    DualTree() = default;
+
+    // Build both HALF-WAY subtrees, prime one batch from each, and seed the
+    // binary head over the two batch buffers. Non-null `externalOut`: the head
+    // writes the merged output straight there. Precondition: useDualTree(runs).
+    DualTree(D d, const std::vector<RunSpan<D>>& runs, T* externalOut = nullptr) : tag(d) {
+        const size_t mid = runs.size() / 2;
+        side[0].tree = Tree<D>(d, {runs.begin(), runs.begin() + mid});
+        side[1].tree = Tree<D>(d, {runs.begin() + mid, runs.end()});
+
+        // useDualTree() guarantees both halves are non-empty, so each first
+        // batch has real data and the head's carry seeds from valid items.
+        side[0].recycle(d);
+        side[1].recycle(d);
+
+        head.m.loadFrom = side[0].tree.output();
+        head.m.opposite = side[1].tree.output();
+        kernel::loadCarry(d, head.m.opposite, head.m.carry);
+        head.m.opposite += hn::Lanes(d);
+
+        if (externalOut) {
+            outBuffer = externalOut;
+        } else {
+            outputOwned.resize(totalItems() + mergeRunsToBufferTailItems(d));
+            outBuffer = outputOwned.data();
+        }
+        head.m.out = outBuffer;
+    }
+
+    // Drive the head until its output cursor reaches `untilOut` (the global end
+    // for a full drive, or a chunk bound for an incremental pull). Resumable:
+    // the head cursors/carry persist across calls. When a half drains its
+    // batch, recycle that side and re-route the heads.
+    template <bool cap = false>
+    void run(T* untilOut) { head.template runTo<cap>(tag, untilOut, side[0], side[1]); }
+
+    size_t totalItems() const { return side[0].total() + side[1].total(); }
+    T*          output()           { return outBuffer; }
+    T*          outputEnd()        { return outBuffer + totalItems(); }
+
+    // pull — streaming consumption. The halves stay recycled/cache-resident, so
+    // the head materializes the whole output on the first pull that needs data
+    // (its own cursor is the completion flag), then serves copies.
+    size_t pull(T* out, size_t maxItems, size_t& produced) {
+        if (head.m.out < outputEnd()) run<false>(outputEnd());
+        size_t take = std::min(maxItems, totalItems() - produced);
+        std::memcpy(out, outBuffer + produced, take * sizeof(T));
+        produced += take;
+        return take;
+    }
+
+private:
+    // One recycled half: a power-of-4 Tree united with the cursor state the head
+    // reads off it — the current batch frontier and how much the half has
+    // emitted. NOT an alias for Tree: `produced` is cumulative output that the
+    // tree's rewinding batch buffer erases from its own cursor, so the half
+    // holds it. Exhaustion and recycling are the half's OWN behavior.
+    struct Subtree {
+        Tree<D> tree;
+        T*      frontier = nullptr;   // end of the current recycled batch
+        size_t  produced = 0;         // items emitted so far (survives the rewind)
+
+        size_t total() const { return tree.totalItems(); }
+        // produced may overshoot total by up to W-1 MAX-pad items on the final
+        // block; >= is the exhaustion test. Exhaustion is a PREDICATE, not a
+        // flag (one owner per fact) — the kernel takes it as the bool it is.
+        bool exhausted() const { return produced >= total(); }
+
+        // Recycle one batch into the half's output buffer, capped to
+        // min(L2, remaining) — a count the subtree is GUARANTEED to reach, so
+        // the last partial batch can never spin. Writes the MIN guard at the
+        // new frontier so the head pins there exactly as on a MIN-guarded
+        // level-1 buffer.
+        void recycle(D d) {
+            const size_t batchCap =
+                std::min(computeL2BufferItems(d), total() - produced);
+            tree.aimRoot(tree.output(), tree.output() + batchCap);
+            tree.template run<false>();
+            frontier = tree.outputCursor();
+            produced += static_cast<size_t>(frontier - tree.output());
+            *frontier = std::numeric_limits<T>::lowest();
+        }
+    };
+
+    D    tag{};
+    Subtree side[2];                                 // [0]=left, [1]=right
+    // The binary head: joins the two halves' batch streams. NOT a tree — a
+    // bare merger (two routed cursors into the halves' batch buffers + carry;
+    // outEnd/outCap unused, the root kernel is bounded by the caller's
+    // `untilOut`) plus the resume logic that recycles whichever half pins it.
+    // Persists across chunked pulls.
+    struct BinaryHead {
+        Merger<D> m;
+
+        // Drive the head until its output cursor reaches `untilOut`.
+        // Resumable: when the kernel pins m.loadFrom at a drained half's
+        // frontier, THAT half is the one that must produce more — recycle it,
+        // rewind onto its fresh batch, re-route.
+        template <bool cap>
+        void runTo(D d, T* untilOut, Subtree& left, Subtree& right) {
+            while (m.out < untilOut) {
+                kernel::mergeToStream<false, cap>(d, m, left.frontier, right.frontier,
+                                                  left.exhausted(), right.exhausted(), untilOut);
+                if (m.out >= untilOut) break;
+                Subtree* pinned = m.loadFrom == left.frontier  && !left.exhausted()  ? &left
+                                : m.loadFrom == right.frontier && !right.exhausted() ? &right
+                                : nullptr;
+                if (!pinned) break;   // both halves exhausted and drained by the kernel tail
+                pinned->recycle(d);
+                m.loadFrom = pinned->tree.output();
+                kernel::routeHeads(m.loadFrom, m.opposite);
+            }
+        }
+    };
+    BinaryHead head;
+    std::vector<T, DefaultInitAllocator<T>> outputOwned;  // when no external dest
+    T*           outBuffer = nullptr;                // == externalOut or outputOwned.data()
+};
+
+} // namespace vmm::internal
+
+} // namespace HWY_NAMESPACE
+} // namespace hwy
+HWY_AFTER_NAMESPACE();
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options   // end no-if-conversion region (see push above)
+#endif
+// Entry — merge (drive-all) + the streaming pipeline (Passthrough/select/MergeStream).
+
+// ============================================================================
+//  Entry — merge (drive-all) + the streaming pipeline (Passthrough/select/MergeStream)
+// ============================================================================
+// The two ways to consume a merge: `merge` drives to completion straight into
+// the caller's buffer (cached + capped); `MergeStream` is the pull-based
+// chunked producer. Both share the same run-count dispatch. Same
+// no-if-conversion pin as LeafOps.hpp.
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
+#endif
+
+HWY_BEFORE_NAMESPACE();
+namespace hwy {
+namespace HWY_NAMESPACE {
+
+namespace vmm::internal {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+// useDualTree — THE odd/even split, made at the ENTRY (not on the tree: the
+// tree is 4-way and nothing else). A DualTree pays off exactly when the run
+// count's power-of-two ceiling is an ODD exponent (8/32/128-way): padding up to
+// the next power of four (16/64/256) would spend a whole extra 4-ary merge level
+// on empty leaves, where a binary head over two power-of-4 halves spends one
+// cheaper binary level instead. Both halves must carry data (an empty half could
+// not seed the head's carry); WAY=2 has no power-of-4 half and stays a plain Tree.
+template <class D>
+HWY_INLINE bool useDualTree(const std::vector<RunSpan<D>>& runs) {
+    const size_t n = runs.size();
+    const unsigned ceilLog2 = static_cast<unsigned>(std::bit_width(std::bit_ceil(n))) - 1;
+    const bool oddExponent  = (ceilLog2 & 1u) != 0;        // 8/32/128-way for n <= 256
+    const bool hasPow4Half  = ceilLog2 >= 3;               // 2-way has none: plain Tree
+    if (!oddExponent || !hasPow4Half) return false;
+
+    const size_t mid = n / 2;
+    size_t leftItems = 0, rightItems = 0;
+    for (size_t i = 0;   i < mid; ++i) leftItems  += runs[i].size();
+    for (size_t i = mid; i < n;   ++i) rightItems += runs[i].size();
+    return leftItems > 0 && rightItems > 0;   // an empty half could not seed the head's carry
+}
+
+// merge — merge sorted runs into caller-owned `dest`, CACHED + CAPPED: exactly
+// totalItems written contiguously, zero overshoot, any alignment (the root's
+// final straddling store is masked). The one path VMM::merge and PVSM::sort
+// use; `dest` needs capacity for exactly totalItems(runs), no slack.
+// Dispatch: 0 runs no-op, 1 run memcpy, odd power-of-two exponent (8/32/128)
+// the binary-head dual tree, everything else the power-of-4 tree (2 runs take
+// WAY=4 — the capped root never overshoots the caller's buffer).
+template <class D>
+void merge(D d, std::vector<RunSpan<D>> runs, hn::TFromD<D>* dest) {
+    using T = hn::TFromD<D>;
+
+    const size_t numRealRuns = runs.size();
+    if (numRealRuns == 0) return;
+    if (numRealRuns == 1) {
+        std::memcpy(dest, runs[0].begin, runs[0].size() * sizeof(T));
+        return;
+    }
+
+    if (useDualTree(runs)) {
+        DualTree<D> dual(d, runs, dest);
+        dual.template run</*cap=*/true>(dual.outputEnd());     // straight to dest
+        return;
+    }
+
+    Tree<D> tree(d, runs, dest, /*capTail=*/true);
+    tree.template run</*cap=*/true>();                          // straight to dest
+}
+
+// Passthrough — the trivial strategy: 0 or 1 run is already sorted; hold that
+// run's data and hand it out in chunks.
+template <class D>
+class Passthrough {
+public:
+    using T = hn::TFromD<D>;
+    Passthrough() = default;
+    explicit Passthrough(const std::vector<RunSpan<D>>& runs) {
+        if (!runs.empty()) data.assign(runs[0].begin, runs[0].end);
+    }
+    size_t totalItems() const { return data.size(); }
+    size_t pull(T* out, size_t maxItems, size_t& produced) {
+        size_t take = std::min(maxItems, data.size() - produced);
+        std::memcpy(out, data.data() + produced, take * sizeof(T));
+        produced += take;
+        return take;
+    }
+private:
+    std::vector<T> data;
+};
+
+// A streaming merge strategy: the plan chosen for a given run set. All three
+// produce the same sorted stream through the same totalItems()/pull() surface;
+// they differ only in structure.
+template <class D>
+using Strategy = std::variant<Passthrough<D>, Tree<D>, DualTree<D>>;
+
+// select — THE run-count dispatch, in ONE place: 0/1 run passthrough, odd
+// power-of-two exponent the binary-head dual tree, everything else the
+// power-of-4 tree. Each strategy is built for an internal buffer, drained by pull().
+template <class D>
+Strategy<D> select(D d, const std::vector<RunSpan<D>>& runs) {
+    if (runs.size() <= 1)      return Passthrough<D>(runs);
+    if (useDualTree(runs))     return DualTree<D>(d, runs);
+    return Tree<D>(d, runs);
+}
+
+// MergeStream — pull-based chunked production. Builds the chosen strategy once
+// into a variant; pull() dispatches to that strategy's own streaming step, so
+// concatenating the chunks yields exactly `merge`'s stream. The strategy owns
+// all producer state; MergeStream owns only the two cursors every strategy
+// shares — how many items exist and how many have been handed out.
+template <class D>
+class MergeStream {
+public:
+    using T = hn::TFromD<D>;
+
+    MergeStream(D d, std::vector<RunSpan<D>> runs) : plan(select(d, runs)) {
+        itemCount = std::visit([](auto& p) { return p.totalItems(); }, plan);
+    }
+
+    [[nodiscard]] size_t total() const noexcept { return itemCount; }
+    [[nodiscard]] size_t produced() const noexcept { return producedCount; }
+    [[nodiscard]] bool done() const noexcept { return producedCount >= itemCount; }
+
+    // Copy up to maxItems more sorted items into `out` (0 once fully drained).
+    size_t pull(T* out, size_t maxItems) {
+        if (maxItems == 0 || done()) return 0;
+        return std::visit([&](auto& p) { return p.pull(out, maxItems, producedCount); }, plan);
+    }
+
+private:
+    Strategy<D> plan;
+    size_t itemCount     = 0;
+    size_t producedCount = 0;
+};
+
+} // namespace vmm::internal
+
+} // namespace HWY_NAMESPACE
+} // namespace hwy
+HWY_AFTER_NAMESPACE();
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options   // end no-if-conversion region (see push above)
+#endif
+
+// ============================================================================
+//  VMM — Vectorized Multiway Merge
+// ============================================================================
+// Merge any number of already-sorted runs into one sorted sequence. Inputs are
+// passed as a `VMM::Runs<T>` (a vector of run spans); the merge is the CAPPED
+// cached path, so the output is written contiguously with EXACTLY `total` items
+// and zero overshoot, at any alignment.
+namespace VMM {
+
+    // Internal aliases (kept local; callers never name the impl types directly).
+    namespace internal {
+        template <class T> using Tag = hwy::HWY_NAMESPACE::ScalableTag<T>;
+        template <class T> using Run = hwy::HWY_NAMESPACE::vmm::internal::RunSpan<Tag<T>>;
+
+        // Convert the public spans into the impl's RunSpan vector (read in place,
+        // never copied). Kept internal so the public API stays free of impl types.
+        template <class T>
+        inline std::vector<Run<T>> toRunSpans(const std::vector<std::span<T>>& runs) {
+            std::vector<Run<T>> out;
+            out.reserve(runs.size());
+            for (const std::span<T>& r : runs)
+                out.push_back(Run<T>{ .begin = r.data(), .end = r.data() + r.size() });
+            return out;
+        }
+    }
+
+    // Public input type: a collection of already-sorted runs, each a half-open
+    // [begin, end) span<T>. T DEDUCES from here, so VMM::merge / VMM::StreamW need no
+    // explicit template argument. Run contents must be sorted ascending; they are
+    // read in place, never copied or mutated.
+    template <class T>
+    using Runs = std::vector<std::span<T>>;
+
+    // Total item count across all runs.
+    template <class T>
+    inline std::size_t totalItems(const Runs<T>& runs) {
+        std::size_t total = 0;
+        for (const std::span<T>& r : runs) total += r.size();
+        return total;
+    }
+
+    // merge — fire-and-forget: merge all runs and return the sorted result sized
+    // EXACTLY to the total item count (no overshoot). Allocates the output for you.
+    template <class T>
+    inline std::vector<T> merge(const Runs<T>& runs) {
+        namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
+        const internal::Tag<T> d;
+        const std::size_t total = totalItems(runs);
+        std::vector<T> out(total);
+        if (total == 0) return out;
+        ms::merge(d, internal::toRunSpans(runs), out.data());  // default flags = cached + capped (exactly `total`)
+        return out;
+    }
+
+    // merge (overload) — merge all runs into the caller's buffer via the CAPPED
+    // cached path. `output` must hold exactly `total` items (= VMM::totalItems(runs));
+    // ANY alignment is fine (the capped store never overshoots into trailing memory).
+    template <class T>
+    inline void merge(const Runs<T>& runs, T* output) {
+        namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
+        const internal::Tag<T> d;
+        if (totalItems(runs) == 0) return;
+        ms::merge(d, internal::toRunSpans(runs), output);  // default flags = cached + capped (exactly `total`)
+    }
+
+    // Streaming multiway merge. Wraps the impl's MergeStream so the merged
+    // output is produced in chunks of at most `n` items per pull. Faithful to
+    // MergeStream: concatenating every chunk yields exactly VMM::merge's result.
+    //
+    // Usage:
+    //   VMM::Stream<T> s = VMM::StreamW(std::move(runs), chunk);
+    //   while (s) { auto chunk = s.pull(dst); /* consume chunk == dst[0..size) */ }
+    template <class T>
+    struct Stream {
+        using PullMerger = hwy::HWY_NAMESPACE::vmm::internal::MergeStream<internal::Tag<T>>;
+
+        Stream(const Runs<T>& runs, std::size_t chunkSize)
+            : pullMerger(internal::Tag<T>{}, internal::toRunSpans(runs)), chunk(chunkSize) {}
+
+        // Pull the next chunk (up to the configured width) into `dst`, advancing the
+        // stream. Returns a view over exactly what was written into `dst` (empty once
+        // drained) -- the length travels with the data, no count to fetch separately.
+        // The span is just {dst, n}, so it folds away at -O3: identical codegen to
+        // returning the bare count, but self-describing at the call site.
+        std::span<T> pull(T* dst) { return { dst, pullMerger.pull(dst, chunk) }; }
+
+        // Total items the stream will produce overall.
+        [[nodiscard]] std::size_t total() const noexcept { return pullMerger.total(); }
+        // Items produced so far.
+        [[nodiscard]] std::size_t produced() const noexcept { return pullMerger.produced(); }
+        // True while more output remains (false once fully drained).
+        [[nodiscard]] bool done() const noexcept { return pullMerger.done(); }
+        explicit operator bool() const noexcept { return !pullMerger.done(); }
+
+    private:
+        PullMerger  pullMerger;
+        std::size_t chunk;
+    };
+
+    // StreamW — build a streaming merger producing at most `n` items per `>>` pull.
+    template <class T>
+    inline Stream<T> StreamW(const Runs<T>& runs, std::size_t n) {
+        return Stream<T>(runs, n);
+    }
+
+}  // namespace VMM
+
+
+// ============================================================================
+//  Hardware — cache-size getters (cpuinfo, probed once)
+// ============================================================================
+// Hardware getters: cache sizes for the running CPU, probed once via
+// pytorch/cpuinfo — one call, no per-OS code. Required dependency: install with
+// `pacman -S cpuinfo` (Arch/MSYS2), apt, or vcpkg; CMake links it.
+
+
+namespace PVSM { namespace internal {
+
+    // L3 bytes — the largest L3 instance, i.e. the L3 a single core sees. cpuinfo
+    // reads the real topology, so the policy is architecture-independent.
+    inline std::size_t l3Bytes() {
+        static const std::size_t bytes = [] {
+            [[maybe_unused]] const bool ok = cpuinfo_initialize();
+            assert(ok && cpuinfo_get_l3_caches_count() > 0 && "cpuinfo: no L3 cache");
+            std::size_t l3 = 0;
+            for (std::uint32_t i = 0, n = cpuinfo_get_l3_caches_count(); i < n; ++i)
+                l3 = std::max<std::size_t>(l3, cpuinfo_get_l3_cache(i)->size);
+            return l3;
+        }();
+        return bytes;
+    }
+
+    // Aggregate L3 across ALL instances (sum). On a bandwidth-rich machine the T
+    // worker threads share this, so each gets l3TotalBytes()/T — the per-thread
+    // cache budget the auto bucket count sizes blocks to. Equals l3Bytes() on a
+    // single-L3 part (e.g. a laptop), so the default policy there is unchanged.
+    inline std::size_t l3TotalBytes() {
+        static const std::size_t bytes = [] {
+            [[maybe_unused]] const bool ok = cpuinfo_initialize();
+            assert(ok && cpuinfo_get_l3_caches_count() > 0 && "cpuinfo: no L3 cache");
+            std::size_t l3 = 0;
+            for (std::uint32_t i = 0, n = cpuinfo_get_l3_caches_count(); i < n; ++i)
+                l3 += cpuinfo_get_l3_cache(i)->size;
+            return l3;
+        }();
+        return bytes;
+    }
+
+    // Memory channels populated on this machine. cpuinfo CANNOT read this (it is
+    // not in CPUID), so it is a MANUAL knob — set it for your box (Linux: `lscpu`,
+    // or `sudo dmidecode -t memory`, or just count the DIMM slots in use). It
+    // tunes PVSM's auto bucket count: more channels = more memory bandwidth =
+    // blocks worth shrinking below L3 so the block sort stays cache-resident, so
+    // the auto path uses MORE buckets than threads (~2-4x) at large N — measured
+    // ~10-20% faster at 2^27-2^28 on a 32-core / 8-channel Zen3. Default 2
+    // (typical laptop/desktop; conservative — the auto path then behaves exactly
+    // as before, B ~ threads). On a bandwidth-rich server (8+ channels) set it to
+    // the real count for the full per-thread-L3 block sizing. Override at build
+    // time with -DPVSM_MEM_CHANNELS=N, or edit the default here.
+    // See README "Conteo de buckets y canales de memoria".
+    #ifndef PVSM_MEM_CHANNELS
+    #define PVSM_MEM_CHANNELS 2
+    #endif
+    inline int memChannels() { return PVSM_MEM_CHANNELS; }
+
+    // L1 data cache bytes — the largest L1d instance, i.e. what one core sees.
+    inline std::size_t l1dBytes() {
+        static const std::size_t bytes = [] {
+            [[maybe_unused]] const bool ok = cpuinfo_initialize();
+            assert(ok && cpuinfo_get_l1d_caches_count() > 0 && "cpuinfo: no L1d cache");
+            std::size_t l1 = 0;
+            for (std::uint32_t i = 0, n = cpuinfo_get_l1d_caches_count(); i < n; ++i)
+                l1 = std::max<std::size_t>(l1, cpuinfo_get_l1d_cache(i)->size);
+            return l1;
+        }();
+        return bytes;
+    }
+
+} }  // namespace PVSM::internal
+
+// ============================================================================
+//  CountingSort — 1-byte counting-sort base case
+// ============================================================================
+namespace PVSM { namespace internal {
+
+    // Counting sort for 1-byte keys (u8/i8). VQSort has no 1-byte overload (its
+    // smallest key is uint16_t), and over a 256-value domain a single O(n) counting
+    // pass beats any comparison sort. Sorts in place with O(1) scratch beyond the
+    // histogram — the sorted output is regenerated from the counts, never moved.
+    //
+    // The count is software-pipelined across `width` partial histograms: routing
+    // consecutive elements to different partials turns one serial counter
+    // read-modify-write chain into many independent ones, hiding the store-to-load
+    // latency that is the measured bottleneck (store-port bound, not bandwidth).
+    // width = 16 is the measured optimum on tested x86 — the depth that saturates
+    // that latency; more only adds L1 pressure and regresses sharply. It is a
+    // measured constant, not a cache-size formula (the driver is latency, which
+    // cpuinfo cannot report); cpuinfo only asserts the partials stay L1d-resident.
+    // Re-run the pipeline-width sweep when targeting a new microarchitecture.
+    template <typename T>
+    HWY_INLINE void countingSort1B(T* HWY_RESTRICT p, std::size_t n) {
+        static_assert(sizeof(T) == 1, "countingSort1B: 1-byte keys only");
+
+        constexpr std::size_t width = 16;
+        using Histogram = std::array<std::uint32_t, 256>;
+        assert(width * sizeof(Histogram) <= l1dBytes() && "partials must stay L1d-resident");
+
+        std::array<Histogram, width> partial{};
+        const auto* in = reinterpret_cast<const std::uint8_t*>(p);
+
+        // Count: one element per partial, round-robin — several RMW updates in flight.
+        std::size_t i = 0;
+        for (; i + width <= n; i += width)
+            for (std::size_t lane = 0; lane < width; ++lane)
+                ++partial[lane][in[i + lane]];
+        for (; i < n; ++i) ++partial[0][in[i]];   // tail
+
+        // Emit each value in ascending order, repeated by its total count. Walking
+        // the value from min to max orders signed and unsigned alike — no bit tricks.
+        auto* out = reinterpret_cast<std::uint8_t*>(p);
+        std::size_t pos = 0;
+        for (int value = std::numeric_limits<T>::min(); value <= std::numeric_limits<T>::max(); ++value) {
+            const auto byte = static_cast<std::uint8_t>(static_cast<T>(value));
+            std::size_t total = 0;
+            for (const auto& lane : partial) total += lane[byte];
+            std::memset(out + pos, byte, total);
+            pos += total;
+        }
+    }
+
+} }  // namespace PVSM::internal
+
+// ============================================================================
+//  Phases — sample-sort phase primitives (configurable lambdas)
+// ============================================================================
+// The data-parallel phases of the sample sort, each a generic LAMBDA (a callable
+// object, not a free function) on purpose: an experiment can substitute or
+// configure a phase from outside the API knowing only its contract. Data flows
+// phase to phase with no shared state. The driver (PVSM.hpp) wires them, then
+// merges each bucket's runs into the contiguous output.
+//
+//   1. blockSortPhase<BUCKETS>(start, size) — split [start,size) into BUCKETS
+//        balanced blocks, base-sort each in place; returns the block spans.
+//   2. pivotSelectionPhase(blocks)          — BUCKETS-1 pivots from the per-block
+//        quantile pool. Fast path: per-column medians (well balanced on i.i.d.
+//        inputs). If a balance guard fires (a skewed / low-cardinality input left
+//        one bucket too heavy), it falls back to equispaced ranks of the whole
+//        flattened candidate pool.
+//   3. partitioningPhase(blocks, pivots)    — ZERO-COPY: per sorted block, the
+//        upper_bound bucket boundaries; runs[block][bucket] are sub-spans of the
+//        original array (arbitrary, non-W-aligned sizes).
+//   4. bucketOffsetsPhase(runs)             — where each bucket's slice begins in
+//        the output: the exclusive prefix sum of the per-bucket sizes. Default is
+//        a CONTIGUOUS layout (out holds exactly n); swap to pad/align the slices
+//        (out then needs room for the padding). Runs once over BUCKETS counts.
+//
+// baseSort is the swappable base-case PRIMITIVE (1-byte -> counting sort, else
+// VQSort): the same swap-one-lambda contract as the phases, edited once and
+// picked up at every base-sort site. makeArray is a declarative std::array helper.
+
+namespace PVSM { namespace internal {
+
+    using namespace std;
+
+    namespace hn = hwy::HWY_NAMESPACE;
+    namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
+
+    template<typename T>
+    using Block = span<T>;
+
+    template<typename T, size_t BUCKETS>
+    using RunsForBucket = array<span<T>, BUCKETS>;
+
+    // Compile-time bucket-count tag. Passed as an argument it makes BUCKETS
+    // DEDUCIBLE (so blockSortPhase needs no .operator()<B>) while staying a
+    // compile-time constant — makeArray<BUCKETS> and the per-bucket loops still
+    // unroll/specialize on it exactly as with an explicit template argument.
+    template <size_t BUCKETS>
+    using Count = integral_constant<size_t, BUCKETS>;
+
+    // array<R, N> from a generator f(i) — the declarative bridge ranges::to
+    // cannot provide for std::array (no range constructor).
+    template <size_t N, class F>
+    auto makeArray(F&& f) {
+        return [&]<size_t... I>(index_sequence<I...>) {
+            return array{ f(I)... };
+        }(make_index_sequence<N>{});
+    }
+
+    // baseSort — THE base-case primitive, one swappable lambda: 1-byte keys ->
+    // counting sort, everything else -> VQSort. Edit here and every base-sort site
+    // picks it up (block sort, pivot candidates, small-input short-circuit) — the
+    // same swap-one-lambda contract as the phases. On [u]int8_t this both compiles
+    // (VQSort has no 1-byte pointer overload) and stays fast.
+    auto baseSort = []<typename T>(T* p, size_t n) {
+        if constexpr (sizeof(T) == 1) countingSort1B<T>(p, n);
+        else hwy::VQSort(p, n, hwy::SortAscending());
+    };
+
+    auto blockSortPhase = []<size_t BUCKETS, typename T>(
+        Count<BUCKETS>,
+        T* start,
+        size_t size
+    ) -> array<Block<T>, BUCKETS> {
+
+        // Quotient split: block i = [i*size/B, (i+1)*size/B). Balanced to ±1 and
+        // never empty for size >= BUCKETS (the driver guarantees size >= BUCKETS²).
+        auto blocks = makeArray<BUCKETS>([=](size_t i) -> Block<T> {
+            return { start + i * size / BUCKETS,
+                     (i + 1) * size / BUCKETS - i * size / BUCKETS };
+        });
+
+        #pragma omp parallel for schedule(static)
+        for (int64_t i = 0; i < static_cast<int64_t>(BUCKETS); ++i) {
+            auto block = blocks[static_cast<size_t>(i)];
+            baseSort(block.data(), block.size());
+        }
+
+        return blocks;
+    };
+
+    auto pivotSelectionPhase = []<typename T, size_t BUCKETS>(
+        array<Block<T>, BUCKETS> blocks
+    ) -> array<T, BUCKETS - 1> {
+        // Each sorted block contributes BUCKETS-1 quantiles to a contiguous pool,
+        // BUCKETS×(BUCKETS-1); rows are sorted runs, &candidates[0][0] is flat.
+        // Every block has >= BUCKETS items (driver bound), so stride >= 1 and
+        // (BUCKETS-1)*stride < block.size() — the quantile index is always valid.
+        const auto candidates = makeArray<BUCKETS>([&](size_t i) {
+            const auto block  = blocks[i];
+            const auto stride = block.size() / BUCKETS;
+            return makeArray<BUCKETS - 1>([=](size_t j) { return block[(j + 1) * stride]; });
+        });
+
+        // Layer 1 — per-column median; non-decreasing in j ⇒ pivots stays sorted.
+        const auto pivots = makeArray<BUCKETS - 1>([&](size_t j) {
+            auto column = makeArray<BUCKETS>([&](size_t b) { return candidates[b][j]; });
+            baseSort(column.data(), BUCKETS);
+            return column[BUCKETS / 2];
+        });
+
+        // Layer 2 — balance guard. Row and pivots both sorted ⇒ one linear merge
+        // per row (bucket only advances): O(BUCKETS) per row, O(BUCKETS²) total.
+        array<uint32_t, BUCKETS> histogram{};
+        for (const auto& row : candidates) {
+            size_t bucket = 0;
+            for (const T candidate : row) {
+                while (bucket + 1 < BUCKETS && pivots[bucket] < candidate) ++bucket;
+                ++histogram[bucket];
+            }
+        }
+
+        // Fast path while the heaviest bucket stays within 8:5 (1.6×) of its fair
+        // load (BUCKETS-1); integer ratio, exact value pending calibration.
+        if (ranges::max(histogram) * 5 <= (BUCKETS - 1) * 8) return pivots;
+
+        // Layer 3 — flat fallback: VQSort (zero-gather / countingSort for 1-byte
+        // keys) the whole candidate pool, then take BUCKETS-1 equispaced ranks.
+        // bit_cast the nested pool to a flat array (same layout, both trivially
+        // copyable, equal size) so the sort walks ONE contiguous object — no
+        // cross-subarray pointer arithmetic. Same single copy as before.
+        auto flat = bit_cast<array<T, BUCKETS * (BUCKETS - 1)>>(candidates);
+        baseSort(flat.data(), flat.size());
+        return makeArray<BUCKETS - 1>([&](size_t j) { return flat[(j + 1) * (BUCKETS - 1)]; });
+    };
+
+    auto partitioningPhase = []<typename T, size_t BUCKETS>(
+        array<Block<T>, BUCKETS> blocks,
+        array<T, BUCKETS - 1> pivots
+    ) -> array<RunsForBucket<T, BUCKETS>, BUCKETS> {
+
+        array<RunsForBucket<T, BUCKETS>, BUCKETS> runs{};
+
+        #pragma omp parallel for
+        for (
+            int64_t block_i = 0;
+            block_i < static_cast<int64_t>(BUCKETS);
+            ++block_i
+        ) {
+            auto block = blocks[static_cast<size_t>(block_i)];
+
+            // Blocks are sorted: bucket boundaries are upper_bound positions.
+            // The runs stay where they are — sub-spans of the original array.
+            array<typename Block<T>::iterator, BUCKETS + 1> bounds{};
+            bounds.front() = block.begin();
+            bounds.back()  = block.end();
+
+            for (size_t i = 0; i < BUCKETS - 1; ++i)
+                bounds[i + 1] = upper_bound(bounds[i], bounds.back(), pivots[i]);
+
+            runs[static_cast<size_t>(block_i)] = makeArray<BUCKETS>(
+                [&](size_t i) { return span<T>{bounds[i], bounds[i + 1]}; });
+        }
+
+        return runs;
+    };
+
+    // bucketOffsetsPhase — where each bucket's sorted slice begins in the output.
+    // Bucket i's size is the sum of its runs across all blocks; its offset is the
+    // exclusive prefix sum of those sizes. Default layout is CONTIGUOUS — the
+    // slices pack tightly, so `out` holds exactly n. Swap this lambda to pad or
+    // align the slices (e.g. start each bucket on a cache line, 64/sizeof(T)
+    // items); a padded layout needs the caller to size `out` for the gaps.
+    //
+    // The offsets stay a materialized array on purpose: the per-bucket merge is a
+    // parallel loop that random-accesses offsets[bucket], so a lazy prefix-sum view
+    // (there is no std::views scan anyway) would recompute O(BUCKETS) per bucket.
+    // This runs once over BUCKETS counts, off the hot path.
+    auto bucketOffsetsPhase = []<typename T, size_t BUCKETS>(
+        const array<RunsForBucket<T, BUCKETS>, BUCKETS>& runs
+    ) -> array<size_t, BUCKETS> {
+        array<size_t, BUCKETS> offsets{};
+        size_t acc = 0;
+        for (size_t bucket = 0; bucket < BUCKETS; ++bucket) {
+            offsets[bucket] = acc;                             // start of this bucket's slice
+            for (size_t block = 0; block < BUCKETS; ++block)
+                acc += runs[block][bucket].size();             // its size = Σ runs over blocks
+        }
+        return offsets;
+    };
+
+} }  // namespace PVSM::internal
+
+// ============================================================================
+//  PVSM — Parallel Vectorized Sample-Merge
+// ============================================================================
+// The out-of-place sample-merge sort: cached stores straight into a contiguous
+// output slice, NO non-temporal stores, NO padded pool, NO copyback.
+//
+// PVSM::sort IS the pipeline: it calls the four phase lambdas (pvsm/Phases.hpp)
+// in order, then merges each bucket's runs into `out` with the capped (masked-
+// store) merge. The phases are NAMED, isolated lambdas — not inlined here and not
+// passed as parameters — precisely so a phase can be swapped cleanly in ONE place
+// when experimenting (edit the lambda; the pipeline picks it up). Count<B> keeps B
+// a compile-time constant, so makeArray and the per-bucket loops still fully unroll.
+//
+// CONTRACT (all forms):
+//   * `in` is SCRATCHED — the block-sort phase sorts the blocks IN PLACE inside
+//     `in`, mutating it. The sorted result is written to `out`.
+//   * `out` holds EXACTLY `n` items; ANY alignment (the capped merge never
+//     overshoots).
+
+namespace PVSM { namespace internal {
+
+    using namespace std;
+
+    // Largest bucket count the auto entry (autoBucketCount) will choose. It fits
+    // each block to ~cache size, but never picks more buckets than this. The merge
+    // kernel itself has NO hard run-count limit; 512 covers <=512-way parallelism
+    // on today's largest nodes. To go higher, raise this AND re-run the kernel
+    // tests at the new range (beyond the validated range is untested, not limited).
+    inline constexpr size_t MAX_AUTO_BUCKETS = 512;
+
+    // Bucket count for the auto entry: size each block (and thus its per-bucket
+    // merge working set) to a thread's share of L3, never fewer than the threads
+    // OpenMP will run, capped at MAX_AUTO_BUCKETS.
+    //
+    // The block budget is l3Total / share, where `share` is how many threads
+    // effectively contend for L3 — driven by memChannels() (Hardware.hpp), the one
+    // thing cpuinfo can't read:
+    //   * Bandwidth-RICH (many channels): each of the T threads gets its own
+    //     l3Total/T, and shrinking blocks to fit it keeps the block sort
+    //     cache-resident → B grows with N and T (more buckets than threads). This
+    //     is the win measured on a 32-core / 8-channel Zen3 (~10-20% at 2^27-2^28).
+    //   * Bandwidth-POOR (few channels, e.g. a 2-channel laptop): that win is
+    //     masked by the memory wall, so blocks stay ~whole-L3 sized → B ≈ threads
+    //     (the broad-flat optimum measured there).
+    // `rich` maps channels → [0,1] (2→0, 8→1), calibrated on the two machines we
+    // have (2-ch laptop, 8-ch Zen3 server); no Zen5 yet for a third point. At the
+    // default 2 channels (and on any single-L3 part) this is byte-identical to the
+    // previous block≈L3 policy. See docs/origami_scaling_analysis.md §Edge 4.
+    template <typename T>
+    inline size_t autoBucketCount(size_t size) {
+        const size_t threads = static_cast<size_t>(omp_get_max_threads());
+        const size_t nbytes  = size * sizeof(T);
+
+        const double rich   = clamp((memChannels() - 2) / 6.0, 0.0, 1.0);
+        const size_t share  = max<size_t>(1, static_cast<size_t>(threads * rich + 0.5));
+        const size_t budget = max<size_t>(l3TotalBytes() / share, sizeof(T));  // bytes/block
+
+        return min(max<size_t>(threads, (nbytes + budget - 1) / budget),
+                   MAX_AUTO_BUCKETS);
+    }
+
+} }  // namespace PVSM::internal
+
+namespace PVSM {
+
+    // sort<B>(in, out, n) — THE pipeline. B is the bucket count (power of two). Calls
+    // the phase lambdas (pvsm/Phases.hpp) in order, then the capped per-bucket merge.
+    // `in` is scratched; `out` holds exactly n.
+    template <std::size_t B, class T>
+    void sort(T* in, T* out, std::size_t n) {
+        using namespace std;
+        namespace hn = hwy::HWY_NAMESPACE;
+        namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
+
+        if (n < B * B) {
+            internal::baseSort(in, n);
+            memcpy(out, in, n * sizeof(T));
+            return;
+        }
+        const hn::ScalableTag<T> d;
+
+        // Pipeline: call the phase lambdas in order. Count<B> keeps B a compile-time
+        // constant, deducible, so no .operator()<B> at the seam.
+        auto blocks = internal::blockSortPhase(internal::Count<B>{}, in, n);  // sorts `in` in place
+        auto pivots = internal::pivotSelectionPhase(blocks);
+        auto runs   = internal::partitioningPhase(blocks, pivots);          // sub-spans of `in`
+
+        auto offsets = internal::bucketOffsetsPhase(runs);   // where each bucket's slice starts
+
+        // One capped cached merge per bucket, straight into its contiguous slot of
+        // `out` (the masked final store never overshoots — clean seam, no repair).
+        #pragma omp parallel for schedule(dynamic)
+        for (int64_t b = 0; b < static_cast<int64_t>(B); ++b) {
+            vector<ms::RunSpan<hn::ScalableTag<T>>> spans(B);
+            for (std::size_t blk = 0; blk < B; ++blk) {
+                const auto run = runs[blk][static_cast<std::size_t>(b)];
+                spans[blk] = { run.data(), run.data() + run.size() };
+            }
+            ms::merge(d, move(spans),               // default flags = cached + capped
+                      out + offsets[static_cast<std::size_t>(b)]);
+        }
+    }
+
+    // sort(in, out, n) — auto bucket count. Picks B via internal::autoBucketCount
+    // (rounded up to a power of two) and dispatches to the pipeline above. `in` is
+    // scratched; `out` holds exactly n.
+    template <class T>
+    void sort(T* in, T* out, std::size_t n) {
+        const std::size_t want = internal::autoBucketCount<T>(n);
+        // Dispatch to the smallest power of two >= want.
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (void)(... || ((std::size_t{2} << I) >= want
+                           ? (sort<(std::size_t{2} << I)>(in, out, n), true)
+                           : false));
+        }(std::make_index_sequence<std::bit_width(internal::MAX_AUTO_BUCKETS) - 1>{});
+    }
+
+    // sort<B>(in, n) -> vector — convenience (standard phases): allocate the
+    // output, sort into it, return it. `in` is STILL SCRATCHED.
+    template <std::size_t B, class T>
+    [[nodiscard]] inline std::vector<T> sort(T* in, std::size_t n) {
+        std::vector<T> out(n);
+        sort<B>(in, out.data(), n);
+        return out;
+    }
+
+    // sort(in, n) -> vector — auto-B convenience (standard phases). `in` scratched.
+    template <class T>
+    [[nodiscard]] inline std::vector<T> sort(T* in, std::size_t n) {
+        std::vector<T> out(n);
+        sort(in, out.data(), n);
+        return out;
+    }
+
+}  // namespace PVSM

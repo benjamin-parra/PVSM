@@ -1,0 +1,81 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# The tracked repo is the header-only library + docs + the test/bench *sources*
+# and skeleton. Everything else — build output, deps, dev scratch, results,
+# presentation material — stays untracked.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Build output: out-of-source build*/ trees, in-source CMake droppings, binaries.
+build*/
+.build-temp/
+/bin/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+_deps/
+
+# Dependencies. Highway, oneTBB and cpuinfo are system-installed (found via
+# find_library). external/ guards a stray local bundle. Origami is GPLv3 and is
+# NOT distributed with this MIT repo: provide it yourself under third_party/origami/
+# and build with -DPVSM_BENCH_ORIGAMI=ON.
+external/
+/third_party/origami/
+
+# Dev scratch by file type (bench/tooling drivers, asm dumps, captured data).
+# Note: *.txt also matches CMakeLists.txt — re-included after the blocks below.
+*.txt
+*.s
+*.csv
+*.exe
+*.pyc
+*.py
+*.sh
+*.dis
+
+# tests/ — track sources + skeleton, ignore built binaries.
+tests/*
+!tests/*.cpp
+!tests/*.hpp
+!tests/*.sh
+!tests/*.py
+
+# bench/ — track the pvsm_bench source + the dir skeleton, ignore experimental
+# drivers, built binaries and result data.
+bench/*
+!bench/pvsm_bench.cpp
+!bench/kernel_forms.cpp
+!bench/.gitignore
+!bench/results/
+!bench/scripts/
+!bench/plots/
+bench/results/*
+!bench/results/.gitkeep
+!bench/results/masked_vs_headrepair.md
+bench/scripts/*
+!bench/scripts/.gitkeep
+bench/plots/*
+!bench/plots/.gitkeep
+
+# Re-includes (must follow the file-type and tests/bench blocks above).
+!CMakeLists.txt
+!tools/*.py
+!tools/*.sh
+
+# Internal dev notes and drafts — not distributed. The implementation docs live
+# in docs/ and are tracked.
+docs-dev/
+docs/.obsidian/
+
+# Editor and local tooling state — machine-local, never distributed.
+.vscode/
+.claude/
+.agents/
+/.cocoindex_code/
+
+# Presentation and figure staging material — kept outside the repo.
+/PVSM-*.html
+/patagon-figures/
+/pvsm-knowledge-pack/
+/pvsm-knowledge-pack.zip
+/pvsm-upload/
+.gate/

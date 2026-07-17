@@ -1,0 +1,44 @@
+---
+title: Source map
+tags: [reference]
+---
+
+# Source map
+
+Which header holds what. Concept notes link here; this links back to the files.
+
+## Sort -- `PVSM` (`include/`, `include/pvsm/`)
+
+| concept | file |
+|---------|------|
+| public API + driver + `autoBucketCount` | `include/PVSM.hpp` |
+| the four phase lambdas (block-sort / pivots / partition / bucket-offsets) + `Count<B>` + `baseSort` | `include/pvsm/Phases.hpp` |
+| cache / hardware probes (L3, channels) | `include/pvsm/Hardware.hpp` |
+| `u8`/`i8` counting-sort base case | `include/pvsm/CountingSort.hpp` |
+
+## Merge -- `VMM` (`include/`, `include/vmm/`)
+
+| concept | file |
+|---------|------|
+| public API (`Runs`, `merge`, `Stream`) | `include/VMM.hpp` |
+| **kernel/** — SIMD merge machinery | |
+| SIMD 2-block primitive (`RSwap` / `RSwapAD` / bitonic) | `include/vmm/kernel/RSwap.hpp` |
+| `RunSpan`, the two-state exhaust bool, the `Source`/`Sink` enums, `InputStream`, `Merger` | `include/vmm/kernel/Types.hpp` |
+| leaf load / store / route helpers (`kernel::`) | `include/vmm/kernel/LeafOps.hpp` |
+| the merge kernels (`mergeCore`, `mergeRunsToBatch`, `mergeStreamsToBatch`, `mergeToStream`) | `include/vmm/kernel/MergeCore.hpp` |
+| odd 8-way branchy-root variant | `include/vmm/kernel/OddWay8Branchy.hpp` |
+| **tree/** — the K-way merge tree | |
+| the 4-way node (`MergerNode`: seed/init/produce/refill cascade) | `include/vmm/tree/MergerNode.hpp` |
+| the power-of-4 `Tree` (build / `driveTo` / pull) | `include/vmm/tree/Tree.hpp` |
+| the binary-head `DualTree` (8/32/128: two power-of-4 subtrees + head) | `include/vmm/tree/DualTree.hpp` |
+| **entry** | |
+| `merge` (drive-all, capped) + `Passthrough`/`select`/`MergeStream` | `include/vmm/Entry.hpp` |
+
+## Generated
+
+| concept | file |
+|---------|------|
+| single-file builds (from the split) | `single_include/PVSM.hpp`, `single_include/VMM.hpp` |
+| amalgamator + equivalence gate | `tools/amalgamate.py`, `tools/check_equiv.sh` |
+
+See [[build-and-layout]] for split vs single-file and the equivalence gate.

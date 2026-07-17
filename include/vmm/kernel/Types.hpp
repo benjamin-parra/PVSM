@@ -1,0 +1,118 @@
+#pragma once
+
+// ============================================================================
+//  Types — merge kernel data types
+// ============================================================================
+// RunSpan, the two-state exhaust flag, the Source/Sink compile-time enums, and
+// the persistent per-merger state (InputStream, Merger). No executable code,
+// so this header sits OUTSIDE the no-if-conversion pin the kernels carry.
+HWY_BEFORE_NAMESPACE();
+namespace hwy {
+namespace HWY_NAMESPACE {
+
+namespace vmm::internal {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+template <class D>
+struct RunSpan {
+    using T = hn::TFromD<D>;
+
+    const T* begin = nullptr;
+    const T* end = nullptr;
+
+    [[nodiscard]] constexpr size_t size() const noexcept {
+        return static_cast<size_t>(end - begin);
+    }
+};
+
+// The exhaustion model: one bool per channel — `exhausted` means both inputs
+// drained AND the carry flushed. There is no drain state to track: a paused
+// mid-drain channel is recognized on resume by its cursor sitting on the
+// drained input's end, so the phase is re-derived from the cursors at the
+// rare transitions rather than carried per element through the hot loop. A
+// sentinel-saturated model (pad runs with MAX, no state) is unavailable:
+// leaf runs are merged IN PLACE from the caller's contiguous array — no room
+// for a sentinel between neighbors.
+
+// What a node's pair mergers consume — the ONE leaf/internal distinction, resolved
+// at compile time so each instantiation carries only its own load and drain code.
+//   Leaf:     raw runs — terminal, masked final block when non-W-aligned.
+//   Internal: child streams — refillable, drained only once the child exhausts.
+enum class Source { Leaf, Internal };
+
+// Where a node's join merger writes — the output ACCESS PATTERN, not a tree
+// position (the dual tree's subtree roots stream into recycled batch windows):
+//   Batch:  a bounded, resettable window into the node's own buffer (rotated
+//           steady loop; the fill end is published on exit and every pause
+//           leaves the heads routed for the next activation's load).
+//   Stream: a monotonic cursor advanced across calls (load-at-top, MIN-guard
+//           pinned — what lets a refill-on-exhaust resume cleanly).
+enum class Sink { Batch, Stream };
+
+// One of a node's four input streams.
+//   blockEnd — where the loadable W-block stream ends. Cursors advance in whole
+//              W-blocks and the drained-checks compare == against it. For a leaf
+//              run this is the W-rounded (padded) end; for a child stream, the
+//              child's batch fill end.
+//   realEnd   — where the actual data ends. realEnd < blockEnd only for an
+//               in-place non-W-aligned leaf run, whose short final block the leaf
+//               kernel completes with MAX lanes.
+//   exhausted — whether the producing CHILD finished (internal nodes only; raw
+//               runs have no producer).
+template <class D>
+struct InputStream {
+    using T = hn::TFromD<D>;
+    T* blockEnd = nullptr;
+    T* realEnd = nullptr;
+    bool exhausted = false;
+};
+
+// One binary sub-merger: two routed input cursors feeding one output, plus the
+// carry register and exhaust flag that persist between activations. The Vec
+// member leads so the struct packs without holes; it is MEMORY — the kernels
+// copy it into a local while hot and store it back on pause.
+//
+// THE ROUTED-CURSOR INVARIANT (the one contract every seam upholds): whenever
+// a steady loop can resume, loadFrom already points at the SMALLER head, so
+// the resumed activation loads first and routes later. Enforced at exactly
+// four seams: seedPairCarries (guarded — a sub-W run may sit on its end), the
+// steady loop's own bottom route, reseatPairHead, and refillInputs' trailing
+// route. A cursor sitting AT an input's end is exempt — the drain/refill
+// machinery owns it until a seam re-routes it.
+//
+//   loadFrom/opposite — input cursors under the routed-cursor invariant
+//   carry             — pending carry (DESCENDING under RSwapAD): the W
+//                       largest elements in flight. Seeded by consuming
+//                       opposite's FIRST block — which is why opposite starts
+//                       one block ahead of what the carry holds
+//   out / outEnd      — output begin / current fill end
+//   outCap            — capacity end (outEnd is reset to it before a refill)
+//   exhausted         — this channel finished (both inputs drained, carry flushed)
+template <class D>
+struct Merger {
+    using T = hn::TFromD<D>;
+    using Vec = hn::VFromD<D>;
+    Vec carry{};
+    T* loadFrom = nullptr;
+    T* opposite = nullptr;
+    T* out = nullptr;
+    T* outEnd = nullptr;
+    T* outCap = nullptr;
+    bool exhausted = false;
+
+    // pause — the activation ends here: write the hot state back into the
+    // channel (the mirror of the locals checkout at kernel entry). The root
+    // kernel additionally advances `out`, its output cursor.
+    HWY_INLINE void pause(Vec carry_, T* loadFrom_, T* opposite_) {
+        carry    = carry_;
+        loadFrom = loadFrom_;
+        opposite = opposite_;
+    }
+};
+
+} // namespace vmm::internal
+
+} // namespace HWY_NAMESPACE
+} // namespace hwy
+HWY_AFTER_NAMESPACE();
