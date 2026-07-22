@@ -136,7 +136,7 @@ def fig_throughput_vs_n(thr):
                  fontsize=15.5, fontweight="bold", y=0.985)
     fig.text(0.5, 0.928,
              "Fixed tree/bucket setup amortizes as N grows.\n"
-             "PVSM overtakes near ~1M, leads up to ~9× (~3× at 256M).",
+             "PVSM overtakes near ~300K–1M, leads up to ~5.5× over the nearest rival (~2.8× at 256M).",
              ha="center", va="top", fontsize=9.6, color=MUTED, linespacing=1.45)
     fig.text(0.5, 0.006, f"Source: bench/results/patagon/throughput_vs_competidores.csv  ·  {HW}",
              ha="center", fontsize=8.2, color=FAINT)
@@ -261,8 +261,8 @@ def fig_distributions(dist):
     fig.suptitle("Robustness across input distributions — 10M i32 keys, 32 threads",
                  fontsize=15.3, fontweight="bold", y=0.99)
     fig.text(0.5, 0.935,
-             "PVSM barely moves (1.13× spread) — the pivot guard keeps sorted / reversed / skewed from degrading it.\n"
-             "ips4o speeds up on ordered input, yet PVSM stays 3–5× faster throughout.",
+             "PVSM barely moves (1.16× spread) — the pivot guard keeps sorted / reversed / skewed from degrading it.\n"
+             "ips4o speeds up on ordered input, yet PVSM stays 3.1–5.4× faster throughout.",
              ha="center", va="top", fontsize=9.3, color=MUTED, linespacing=1.4)
     fig.text(0.5, 0.006, "Source: bench/results/patagon/distribuciones.csv  ·  i64 / f64 follow the same shape (~3× lead)",
              ha="center", fontsize=8.2, color=FAINT)

@@ -22,10 +22,10 @@ straight from those CSVs by
 
 **Throughput depends on problem size.** Sample-merge builds a bucket/merge tree
 whose fixed cost is amortized over `N`: on tiny inputs that setup dominates, but as
-`N` grows PVSM overtakes the parallel field around ~1M keys and leads by up to ~9×,
-narrowing to ~3× at 256M as memory bandwidth binds.
+`N` grows PVSM overtakes the parallel field around ~300K–1M keys and leads the nearest
+rival (ips4o) by up to ~5.5×, narrowing to ~2.8× at 256M as memory bandwidth binds.
 
-![Throughput vs. problem size — PVSM overtakes the parallel field near 1M keys and leads by up to ~9×.](bench/results/figures/throughput.png)
+![Throughput vs. problem size — PVSM overtakes the parallel field near 300K–1M keys and leads the nearest rival by up to ~5.5×.](bench/results/figures/throughput.png)
 
 **It stays the fastest line across the whole thread sweep.** PVSM's *serial* core
 already rivals vqsort — the fastest single-thread sorter, which ships no parallel
@@ -35,16 +35,16 @@ is already several× faster; the win is in absolute time, not scaling efficiency
 
 ![Parallel scaling — PVSM is the fastest line at every thread count from 1 to 64.](bench/results/figures/scaling.png)
 
-**And it does the work for far less energy** (RAPL package) — 4.5–38× less than the
+**And it does the work for far less energy** (RAPL package) — 4.6–38× less than the
 parallel field per element here, which is the whole motivation for vectorized
 sorting.
 
-![Energy per element — PVSM uses 4.5–38× less energy than the parallel field.](bench/results/figures/energy.png)
+![Energy per element — PVSM uses 4.6–38× less energy than the parallel field.](bench/results/figures/energy.png)
 
 **It holds up on every input shape, not just uniform random.** The pivot phase guards
 against skew (median candidates, a balance check, an equispaced-rank fallback), so
-sorted, reversed and skewed inputs barely move PVSM — a 1.13× spread across nine
-distributions — while it keeps a 3–5× lead over ips4o. The one case that still hurts is
+sorted, reversed and skewed inputs barely move PVSM — a 1.16× spread across nine
+distributions — while it keeps a 3.1–5.4× lead over ips4o. The one case that still hurts is
 very low cardinality (heavy duplicates); see [07-weaknesses](docs/07-weaknesses-and-mitigations.md).
 
 ![Robustness across nine input distributions — PVSM stays flat where structured inputs would bias a naive sample sort.](bench/results/figures/distributions.png)
