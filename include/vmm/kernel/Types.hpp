@@ -89,11 +89,29 @@ struct InputStream {
 //   out / outEnd      — output begin / current fill end
 //   outCap            — capacity end (outEnd is reset to it before a refill)
 //   exhausted         — this channel finished (both inputs drained, carry flushed)
+// SVE/RVV vectors are sizeless: the ACLE forbids them as class members.
+// The carry is therefore held as a lane array on those targets; everywhere else
+// the alias is the plain vector (identical codegen), so keep CarrySlot as-is.
+template <class D>
+struct CarryStore {
+    using T = hn::TFromD<D>;
+    using Vec = hn::VFromD<D>;
+
+    alignas(HWY_ALIGNMENT) T lanes[HWY_MAX_LANES_D(D)];
+
+    CarryStore() { hn::Store(hn::Zero(D()), D(), lanes); }
+    HWY_INLINE CarryStore& operator=(Vec v) { hn::Store(v, D(), lanes); return *this; }
+    HWY_INLINE operator Vec() const { return hn::Load(D(), lanes); }
+};
+
+template <class D>
+using CarrySlot = std::conditional_t<HWY_TARGET_IS_SVE, CarryStore<D>, hn::VFromD<D>>;
+
 template <class D>
 struct Merger {
     using T = hn::TFromD<D>;
     using Vec = hn::VFromD<D>;
-    Vec carry{};
+    CarrySlot<D> carry{};
     T* loadFrom = nullptr;
     T* opposite = nullptr;
     T* out = nullptr;

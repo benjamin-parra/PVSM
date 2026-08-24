@@ -51,7 +51,7 @@ public:
 
         head.m.loadFrom = side[0].tree.output();
         head.m.opposite = side[1].tree.output();
-        kernel::loadCarry(d, head.m.opposite, head.m.carry);
+        head.m.carry = kernel::loadCarry(d, head.m.opposite);
         head.m.opposite += hn::Lanes(d);
 
         if (externalOut) {

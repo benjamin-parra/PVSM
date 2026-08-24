@@ -80,13 +80,37 @@ namespace hwy { namespace HWY_NAMESPACE {
         }
     }
 
+    // Runtime-stride twin of BitonicSort for scalable targets, where the lane
+    // count is only known at runtime. HWY_MAX_LANES_D is the 2048-bit cap there,
+    // not the real width, so the unrolled network would stride past the live lanes.
+    template <typename D>
+    HWY_INLINE hn::Vec<D> scalablePermute(D d, hn::Vec<D> v, size_t stride) {
+        const auto du         = hn::RebindToUnsigned<D>{};
+        const auto partnerIdx = hn::Xor(hn::Iota(du, 0),
+                                        hn::Set(du, (hn::TFromD<decltype(du)>)stride));
+        return hn::TableLookupLanes(v, hn::IndicesFromVec(d, partnerIdx));
+    }
+    template <bool ASCENDING, typename Vec>
+    HWY_INLINE void BitonicSortScalable(Vec& r1) {
+        using D = hn::DFromV<Vec>; D d{};
+        const auto du = hn::RebindToUnsigned<D>{};
+        for (size_t stride = hn::Lanes(d) / 2; stride > 0; stride >>= 1) {
+            const auto r2       = scalablePermute(d, r1, stride);
+            const auto blockBit = hn::And(hn::Iota(du, 0),
+                                          hn::Set(du, (hn::TFromD<decltype(du)>)stride));
+            const auto isTakeMin = ASCENDING ? hn::Eq(blockBit, hn::Zero(du))
+                                             : hn::Ne(blockBit, hn::Zero(du));
+            const auto blendMask = hn::RebindMask(d, isTakeMin);
+            r1 = hn::MaskedMinOr(hn::Max(r1, r2), blendMask, r1, r2);
+        }
+    }
+
     template <typename Vec>
     HWY_INLINE void RSwap(Vec& r1, Vec& r2) {
         // Step 1: inter-register stride (REG_SIZE)
         // r1 keeps the smaller elements, r2 the larger
 
         using D = hn::DFromV<Vec>;
-        constexpr size_t REG_SIZE = HWY_MAX_LANES_D(D);
 
         r2 = hn::Reverse(D{}, r2); // Form a bitonic sequence (we assume two ascending sorted inputs).
 
@@ -95,8 +119,14 @@ namespace hwy { namespace HWY_NAMESPACE {
         // That is only the inter-register stride; the rest is intra-register to complete the merge.
 
         // Step 2: internal merge within each register separately
-        BitonicSort<REG_SIZE / 2>(mins);
-        BitonicSort<REG_SIZE / 2>(maxs);
+        if constexpr (HWY_HAVE_SCALABLE) {
+            BitonicSortScalable<true>(mins);
+            BitonicSortScalable<true>(maxs);
+        } else {
+            constexpr size_t REG_SIZE = HWY_MAX_LANES_D(D);
+            BitonicSort<REG_SIZE / 2>(mins);
+            BitonicSort<REG_SIZE / 2>(maxs);
+        }
 
         r1=mins;
         r2=maxs;
@@ -108,15 +138,20 @@ namespace hwy { namespace HWY_NAMESPACE {
         // r1 keeps the smaller elements, r2 the larger
 
         using D = hn::DFromV<Vec>;
-        constexpr size_t REG_SIZE = HWY_MAX_LANES_D(D);
 
         auto mins = hn::Min(r1, r2); // r1 is mins
         auto maxs = hn::Max(r1, r2); // r2 is maxs
         // That is only the inter-register stride; the rest is intra-register to complete the merge.
 
         // Step 2: internal merge within each register separately
-        BitonicSort<REG_SIZE / 2, true>(mins);
-        BitonicSort<REG_SIZE / 2, false>(maxs);
+        if constexpr (HWY_HAVE_SCALABLE) {
+            BitonicSortScalable<true>(mins);
+            BitonicSortScalable<false>(maxs);
+        } else {
+            constexpr size_t REG_SIZE = HWY_MAX_LANES_D(D);
+            BitonicSort<REG_SIZE / 2, true>(mins);
+            BitonicSort<REG_SIZE / 2, false>(maxs);
+        }
 
         r1=mins;
         r2=maxs;

@@ -31,9 +31,11 @@ HWY_INLINE void loadForward(D d, hn::TFromD<D>* block, hn::VFromD<D>& dst) {
 }
 
 // The carry is kept DESCENDING by RSwapAD, so it is loaded/stored reversed.
+// Returned by value rather than through a ref: on SVE the destination may be a
+// CarrySlot, which is a lane array, not an hn::VFromD<D>&.
 template <class D>
-HWY_INLINE void loadCarry(D d, hn::TFromD<D>* block, hn::VFromD<D>& dst) {
-    dst = hn::Reverse(d, hn::LoadU(d, block));
+HWY_INLINE hn::VFromD<D> loadCarry(D d, hn::TFromD<D>* block) {
+    return hn::Reverse(d, hn::LoadU(d, block));
 }
 
 // Output store (temporal StoreU). `storeCarry` additionally reverses the
@@ -157,12 +159,13 @@ HWY_INLINE void loadLeaf(D d, hn::TFromD<D>* block,
 // Masked block load when the block's run is KNOWN (the seed path): same as
 // loadLeafMasked but with a single candidate run. Seed-only, cold.
 template <class D>
-HWY_INLINE void loadLeafMaskedSingleRun(
+HWY_INLINE hn::VFromD<D> loadLeafMaskedSingleRun(
     D d, hn::TFromD<D>* block,
-    hn::TFromD<D>* blockEnd, hn::TFromD<D>* realEnd,
-    hn::VFromD<D>& dst
+    hn::TFromD<D>* blockEnd, hn::TFromD<D>* realEnd
 ) {
+    hn::VFromD<D> dst;
     loadLeafMasked(d, block, blockEnd, realEnd, blockEnd, realEnd, dst);
+    return dst;
 }
 
 // Drain policy, resolved per call after the hot loop by the variant's

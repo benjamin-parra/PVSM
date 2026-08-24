@@ -59,10 +59,13 @@ struct MergerNode {
         // itself, which also masks a sub-W run's single (= final) block.
         HWY_INLINE void seedCarry(D d, bool maskLeaf) {
             if (maskLeaf) {
-                kernel::loadLeafMaskedSingleRun(d, m.opposite, b.blockEnd, b.realEnd, m.carry);
-                m.carry = hn::Reverse(d, m.carry);
+                // Reverse a local, not m.carry: on SVE m.carry is a CarrySlot and
+                // hn::Reverse would deduce that type instead of converting to Vec.
+                const hn::VFromD<D> seeded =
+                    kernel::loadLeafMaskedSingleRun(d, m.opposite, b.blockEnd, b.realEnd);
+                m.carry = hn::Reverse(d, seeded);
             } else {
-                kernel::loadCarry(d, m.opposite, m.carry);
+                m.carry = kernel::loadCarry(d, m.opposite);
             }
             m.opposite += hn::Lanes(d);
         }
@@ -192,7 +195,7 @@ struct MergerNode {
     // Split out from init because the tree-root init drives the buffers
     // non-empty BEFORE seeding the carry.
     void seedJoinCarry(D d) {
-        kernel::loadCarry(d, join.opposite, join.carry);
+        join.carry = kernel::loadCarry(d, join.opposite);
         join.opposite += hn::Lanes(d);
     }
 

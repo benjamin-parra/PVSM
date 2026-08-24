@@ -115,13 +115,37 @@ namespace hwy { namespace HWY_NAMESPACE {
         }
     }
 
+    // Runtime-stride twin of BitonicSort for scalable targets, where the lane
+    // count is only known at runtime. HWY_MAX_LANES_D is the 2048-bit cap there,
+    // not the real width, so the unrolled network would stride past the live lanes.
+    template <typename D>
+    HWY_INLINE hn::Vec<D> scalablePermute(D d, hn::Vec<D> v, size_t stride) {
+        const auto du         = hn::RebindToUnsigned<D>{};
+        const auto partnerIdx = hn::Xor(hn::Iota(du, 0),
+                                        hn::Set(du, (hn::TFromD<decltype(du)>)stride));
+        return hn::TableLookupLanes(v, hn::IndicesFromVec(d, partnerIdx));
+    }
+    template <bool ASCENDING, typename Vec>
+    HWY_INLINE void BitonicSortScalable(Vec& r1) {
+        using D = hn::DFromV<Vec>; D d{};
+        const auto du = hn::RebindToUnsigned<D>{};
+        for (size_t stride = hn::Lanes(d) / 2; stride > 0; stride >>= 1) {
+            const auto r2       = scalablePermute(d, r1, stride);
+            const auto blockBit = hn::And(hn::Iota(du, 0),
+                                          hn::Set(du, (hn::TFromD<decltype(du)>)stride));
+            const auto isTakeMin = ASCENDING ? hn::Eq(blockBit, hn::Zero(du))
+                                             : hn::Ne(blockBit, hn::Zero(du));
+            const auto blendMask = hn::RebindMask(d, isTakeMin);
+            r1 = hn::MaskedMinOr(hn::Max(r1, r2), blendMask, r1, r2);
+        }
+    }
+
     template <typename Vec>
     HWY_INLINE void RSwap(Vec& r1, Vec& r2) {
         // Step 1: inter-register stride (REG_SIZE)
         // r1 keeps the smaller elements, r2 the larger
 
         using D = hn::DFromV<Vec>;
-        constexpr size_t REG_SIZE = HWY_MAX_LANES_D(D);
 
         r2 = hn::Reverse(D{}, r2); // Form a bitonic sequence (we assume two ascending sorted inputs).
 
@@ -130,8 +154,14 @@ namespace hwy { namespace HWY_NAMESPACE {
         // That is only the inter-register stride; the rest is intra-register to complete the merge.
 
         // Step 2: internal merge within each register separately
-        BitonicSort<REG_SIZE / 2>(mins);
-        BitonicSort<REG_SIZE / 2>(maxs);
+        if constexpr (HWY_HAVE_SCALABLE) {
+            BitonicSortScalable<true>(mins);
+            BitonicSortScalable<true>(maxs);
+        } else {
+            constexpr size_t REG_SIZE = HWY_MAX_LANES_D(D);
+            BitonicSort<REG_SIZE / 2>(mins);
+            BitonicSort<REG_SIZE / 2>(maxs);
+        }
 
         r1=mins;
         r2=maxs;
@@ -143,15 +173,20 @@ namespace hwy { namespace HWY_NAMESPACE {
         // r1 keeps the smaller elements, r2 the larger
 
         using D = hn::DFromV<Vec>;
-        constexpr size_t REG_SIZE = HWY_MAX_LANES_D(D);
 
         auto mins = hn::Min(r1, r2); // r1 is mins
         auto maxs = hn::Max(r1, r2); // r2 is maxs
         // That is only the inter-register stride; the rest is intra-register to complete the merge.
 
         // Step 2: internal merge within each register separately
-        BitonicSort<REG_SIZE / 2, true>(mins);
-        BitonicSort<REG_SIZE / 2, false>(maxs);
+        if constexpr (HWY_HAVE_SCALABLE) {
+            BitonicSortScalable<true>(mins);
+            BitonicSortScalable<false>(maxs);
+        } else {
+            constexpr size_t REG_SIZE = HWY_MAX_LANES_D(D);
+            BitonicSort<REG_SIZE / 2, true>(mins);
+            BitonicSort<REG_SIZE / 2, false>(maxs);
+        }
 
         r1=mins;
         r2=maxs;
@@ -291,11 +326,29 @@ struct InputStream {
 //   out / outEnd      — output begin / current fill end
 //   outCap            — capacity end (outEnd is reset to it before a refill)
 //   exhausted         — this channel finished (both inputs drained, carry flushed)
+// SVE/RVV vectors are sizeless: the ACLE forbids them as class members.
+// The carry is therefore held as a lane array on those targets; everywhere else
+// the alias is the plain vector (identical codegen), so keep CarrySlot as-is.
+template <class D>
+struct CarryStore {
+    using T = hn::TFromD<D>;
+    using Vec = hn::VFromD<D>;
+
+    alignas(HWY_ALIGNMENT) T lanes[HWY_MAX_LANES_D(D)];
+
+    CarryStore() { hn::Store(hn::Zero(D()), D(), lanes); }
+    HWY_INLINE CarryStore& operator=(Vec v) { hn::Store(v, D(), lanes); return *this; }
+    HWY_INLINE operator Vec() const { return hn::Load(D(), lanes); }
+};
+
+template <class D>
+using CarrySlot = std::conditional_t<HWY_TARGET_IS_SVE, CarryStore<D>, hn::VFromD<D>>;
+
 template <class D>
 struct Merger {
     using T = hn::TFromD<D>;
     using Vec = hn::VFromD<D>;
-    Vec carry{};
+    CarrySlot<D> carry{};
     T* loadFrom = nullptr;
     T* opposite = nullptr;
     T* out = nullptr;
@@ -350,9 +403,11 @@ HWY_INLINE void loadForward(D d, hn::TFromD<D>* block, hn::VFromD<D>& dst) {
 }
 
 // The carry is kept DESCENDING by RSwapAD, so it is loaded/stored reversed.
+// Returned by value rather than through a ref: on SVE the destination may be a
+// CarrySlot, which is a lane array, not an hn::VFromD<D>&.
 template <class D>
-HWY_INLINE void loadCarry(D d, hn::TFromD<D>* block, hn::VFromD<D>& dst) {
-    dst = hn::Reverse(d, hn::LoadU(d, block));
+HWY_INLINE hn::VFromD<D> loadCarry(D d, hn::TFromD<D>* block) {
+    return hn::Reverse(d, hn::LoadU(d, block));
 }
 
 // Output store (temporal StoreU). `storeCarry` additionally reverses the
@@ -476,12 +531,13 @@ HWY_INLINE void loadLeaf(D d, hn::TFromD<D>* block,
 // Masked block load when the block's run is KNOWN (the seed path): same as
 // loadLeafMasked but with a single candidate run. Seed-only, cold.
 template <class D>
-HWY_INLINE void loadLeafMaskedSingleRun(
+HWY_INLINE hn::VFromD<D> loadLeafMaskedSingleRun(
     D d, hn::TFromD<D>* block,
-    hn::TFromD<D>* blockEnd, hn::TFromD<D>* realEnd,
-    hn::VFromD<D>& dst
+    hn::TFromD<D>* blockEnd, hn::TFromD<D>* realEnd
 ) {
+    hn::VFromD<D> dst;
     loadLeafMasked(d, block, blockEnd, realEnd, blockEnd, realEnd, dst);
+    return dst;
 }
 
 // Drain policy, resolved per call after the hot loop by the variant's
@@ -527,12 +583,12 @@ HWY_AFTER_NAMESPACE();
 #endif
 
 // ============================================================================
-//  MergeCore — kernel:: shared merge skeleton + leaf/internal/root mergers
+//  MergeCore — kernel:: shared batch skeleton + root streamer
 // ============================================================================
 // mergeCore (hot loop + drain tail, leaf/internal split via injected lambdas)
-// and the three entry kernels built on it: mergeRunsToBatch,
-// mergeStreamsToBatch, mergeToStream. Same no-if-conversion pin as
-// LeafOps.hpp.
+// backs the two batch entry kernels: mergeRunsToBatch and mergeStreamsToBatch.
+// mergeToStream keeps the same carry/cursor state model but has its own
+// output-bounded root loop. Same no-if-conversion pin as LeafOps.hpp.
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
@@ -863,10 +919,13 @@ struct MergerNode {
         // itself, which also masks a sub-W run's single (= final) block.
         HWY_INLINE void seedCarry(D d, bool maskLeaf) {
             if (maskLeaf) {
-                kernel::loadLeafMaskedSingleRun(d, m.opposite, b.blockEnd, b.realEnd, m.carry);
-                m.carry = hn::Reverse(d, m.carry);
+                // Reverse a local, not m.carry: on SVE m.carry is a CarrySlot and
+                // hn::Reverse would deduce that type instead of converting to Vec.
+                const hn::VFromD<D> seeded =
+                    kernel::loadLeafMaskedSingleRun(d, m.opposite, b.blockEnd, b.realEnd);
+                m.carry = hn::Reverse(d, seeded);
             } else {
-                kernel::loadCarry(d, m.opposite, m.carry);
+                m.carry = kernel::loadCarry(d, m.opposite);
             }
             m.opposite += hn::Lanes(d);
         }
@@ -996,7 +1055,7 @@ struct MergerNode {
     // Split out from init because the tree-root init drives the buffers
     // non-empty BEFORE seeding the carry.
     void seedJoinCarry(D d) {
-        kernel::loadCarry(d, join.opposite, join.carry);
+        join.carry = kernel::loadCarry(d, join.opposite);
         join.opposite += hn::Lanes(d);
     }
 
@@ -1690,7 +1749,7 @@ public:
 
         head.m.loadFrom = side[0].tree.output();
         head.m.opposite = side[1].tree.output();
-        kernel::loadCarry(d, head.m.opposite, head.m.carry);
+        head.m.carry = kernel::loadCarry(d, head.m.opposite);
         head.m.opposite += hn::Lanes(d);
 
         if (externalOut) {
