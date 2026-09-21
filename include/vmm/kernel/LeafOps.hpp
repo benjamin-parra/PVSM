@@ -116,7 +116,7 @@ HWY_INLINE hn::VFromD<D> loadRunTail(D d, hn::TFromD<D>* block, size_t liveLanes
     // strict sub-vector. Stating it lets the compiler prune LoadNOr's
     // full-vector and zero-count arms, which our control flow already excludes.
     [[assume(liveLanes > 0 && liveLanes < hn::Lanes(d))]];
-    const hn::VFromD<D> maxFill = hn::Set(d, std::numeric_limits<T>::max());
+    const hn::VFromD<D> maxFill = hn::Set(d, hwy::PositiveInfOrHighestValue<T>());
     return hn::LoadNOr(maxFill, d, block, liveLanes);
 }
 

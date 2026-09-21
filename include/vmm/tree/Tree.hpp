@@ -292,8 +292,8 @@ private:
         // the boundary for a refill (control flow only, never loaded). MAX in
         // every deeper buffer and the sentinel block — load-at-bottom drains DO
         // load guard slots as data; MAX bubbles to the discarded tail.
-        const T MIN = std::numeric_limits<T>::lowest();
-        const T MAX = std::numeric_limits<T>::max();
+        const T MIN = hwy::NegativeInfOrLowestValue<T>();
+        const T MAX = hwy::PositiveInfOrHighestValue<T>();
         std::fill(poolBase, poolBase + pairRegion, MIN);
         std::fill(poolBase + pairRegion, poolBase + outputOfs, MAX);
 

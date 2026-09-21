@@ -13,7 +13,8 @@ One header for the sort, or just the merge:
 ```
 
 `T` is deduced from your pointer. Supported keys: `u8/i8` (counting-sort base case)
-through `u64/i64`, and `f32/f64`.
+through `u64/i64`, and `f32/f64`. Floats may contain `±inf` (ordered as
+usual); `NaN` is unsupported (no total order).
 
 ## Sort an array
 

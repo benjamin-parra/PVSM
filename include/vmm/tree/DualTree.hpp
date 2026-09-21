@@ -114,7 +114,7 @@ private:
             tree.template run<false>();
             frontier = tree.outputCursor();
             produced += static_cast<size_t>(frontier - tree.output());
-            *frontier = std::numeric_limits<T>::lowest();
+            *frontier = hwy::NegativeInfOrLowestValue<T>();
         }
     };
 

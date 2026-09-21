@@ -343,7 +343,7 @@ struct CarryStore {
 };
 
 template <class D>
-using CarrySlot = std::conditional_t<HWY_TARGET_IS_SVE, CarryStore<D>, hn::VFromD<D>>;
+using CarrySlot = std::conditional_t<HWY_HAVE_SCALABLE, CarryStore<D>, hn::VFromD<D>>;
 
 template <class D>
 struct Merger {
@@ -489,7 +489,7 @@ HWY_INLINE hn::VFromD<D> loadRunTail(D d, hn::TFromD<D>* block, size_t liveLanes
     // strict sub-vector. Stating it lets the compiler prune LoadNOr's
     // full-vector and zero-count arms, which our control flow already excludes.
     [[assume(liveLanes > 0 && liveLanes < hn::Lanes(d))]];
-    const hn::VFromD<D> maxFill = hn::Set(d, std::numeric_limits<T>::max());
+    const hn::VFromD<D> maxFill = hn::Set(d, hwy::PositiveInfOrHighestValue<T>());
     return hn::LoadNOr(maxFill, d, block, liveLanes);
 }
 
@@ -1576,8 +1576,8 @@ private:
         // the boundary for a refill (control flow only, never loaded). MAX in
         // every deeper buffer and the sentinel block — load-at-bottom drains DO
         // load guard slots as data; MAX bubbles to the discarded tail.
-        const T MIN = std::numeric_limits<T>::lowest();
-        const T MAX = std::numeric_limits<T>::max();
+        const T MIN = hwy::NegativeInfOrLowestValue<T>();
+        const T MAX = hwy::PositiveInfOrHighestValue<T>();
         std::fill(poolBase, poolBase + pairRegion, MIN);
         std::fill(poolBase + pairRegion, poolBase + outputOfs, MAX);
 
@@ -1813,7 +1813,7 @@ private:
             tree.template run<false>();
             frontier = tree.outputCursor();
             produced += static_cast<size_t>(frontier - tree.output());
-            *frontier = std::numeric_limits<T>::lowest();
+            *frontier = hwy::NegativeInfOrLowestValue<T>();
         }
     };
 
@@ -2305,12 +2305,12 @@ namespace PVSM { namespace internal {
     // picks it up (block sort, pivot candidates, small-input short-circuit) — the
     // same swap-one-lambda contract as the phases. On [u]int8_t this both compiles
     // (VQSort has no 1-byte pointer overload) and stays fast.
-    auto baseSort = []<typename T>(T* p, size_t n) {
+    inline auto baseSort = []<typename T>(T* p, size_t n) {
         if constexpr (sizeof(T) == 1) countingSort1B<T>(p, n);
         else hwy::VQSort(p, n, hwy::SortAscending());
     };
 
-    auto blockSortPhase = []<size_t BUCKETS, typename T>(
+    inline auto blockSortPhase = []<size_t BUCKETS, typename T>(
         Count<BUCKETS>,
         T* start,
         size_t size
@@ -2332,7 +2332,7 @@ namespace PVSM { namespace internal {
         return blocks;
     };
 
-    auto pivotSelectionPhase = []<typename T, size_t BUCKETS>(
+    inline auto pivotSelectionPhase = []<typename T, size_t BUCKETS>(
         array<Block<T>, BUCKETS> blocks
     ) -> array<T, BUCKETS - 1> {
         // Each sorted block contributes BUCKETS-1 quantiles to a contiguous pool,
@@ -2377,7 +2377,7 @@ namespace PVSM { namespace internal {
         return makeArray<BUCKETS - 1>([&](size_t j) { return flat[(j + 1) * (BUCKETS - 1)]; });
     };
 
-    auto partitioningPhase = []<typename T, size_t BUCKETS>(
+    inline auto partitioningPhase = []<typename T, size_t BUCKETS>(
         array<Block<T>, BUCKETS> blocks,
         array<T, BUCKETS - 1> pivots
     ) -> array<RunsForBucket<T, BUCKETS>, BUCKETS> {
@@ -2419,7 +2419,7 @@ namespace PVSM { namespace internal {
     // parallel loop that random-accesses offsets[bucket], so a lazy prefix-sum view
     // (there is no std::views scan anyway) would recompute O(BUCKETS) per bucket.
     // This runs once over BUCKETS counts, off the hot path.
-    auto bucketOffsetsPhase = []<typename T, size_t BUCKETS>(
+    inline auto bucketOffsetsPhase = []<typename T, size_t BUCKETS>(
         const array<RunsForBucket<T, BUCKETS>, BUCKETS>& runs
     ) -> array<size_t, BUCKETS> {
         array<size_t, BUCKETS> offsets{};

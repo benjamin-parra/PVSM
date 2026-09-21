@@ -62,12 +62,12 @@ namespace PVSM { namespace internal {
     // picks it up (block sort, pivot candidates, small-input short-circuit) — the
     // same swap-one-lambda contract as the phases. On [u]int8_t this both compiles
     // (VQSort has no 1-byte pointer overload) and stays fast.
-    auto baseSort = []<typename T>(T* p, size_t n) {
+    inline auto baseSort = []<typename T>(T* p, size_t n) {
         if constexpr (sizeof(T) == 1) countingSort1B<T>(p, n);
         else hwy::VQSort(p, n, hwy::SortAscending());
     };
 
-    auto blockSortPhase = []<size_t BUCKETS, typename T>(
+    inline auto blockSortPhase = []<size_t BUCKETS, typename T>(
         Count<BUCKETS>,
         T* start,
         size_t size
@@ -89,7 +89,7 @@ namespace PVSM { namespace internal {
         return blocks;
     };
 
-    auto pivotSelectionPhase = []<typename T, size_t BUCKETS>(
+    inline auto pivotSelectionPhase = []<typename T, size_t BUCKETS>(
         array<Block<T>, BUCKETS> blocks
     ) -> array<T, BUCKETS - 1> {
         // Each sorted block contributes BUCKETS-1 quantiles to a contiguous pool,
@@ -134,7 +134,7 @@ namespace PVSM { namespace internal {
         return makeArray<BUCKETS - 1>([&](size_t j) { return flat[(j + 1) * (BUCKETS - 1)]; });
     };
 
-    auto partitioningPhase = []<typename T, size_t BUCKETS>(
+    inline auto partitioningPhase = []<typename T, size_t BUCKETS>(
         array<Block<T>, BUCKETS> blocks,
         array<T, BUCKETS - 1> pivots
     ) -> array<RunsForBucket<T, BUCKETS>, BUCKETS> {
@@ -176,7 +176,7 @@ namespace PVSM { namespace internal {
     // parallel loop that random-accesses offsets[bucket], so a lazy prefix-sum view
     // (there is no std::views scan anyway) would recompute O(BUCKETS) per bucket.
     // This runs once over BUCKETS counts, off the hot path.
-    auto bucketOffsetsPhase = []<typename T, size_t BUCKETS>(
+    inline auto bucketOffsetsPhase = []<typename T, size_t BUCKETS>(
         const array<RunsForBucket<T, BUCKETS>, BUCKETS>& runs
     ) -> array<size_t, BUCKETS> {
         array<size_t, BUCKETS> offsets{};

@@ -342,7 +342,7 @@ struct CarryStore {
 };
 
 template <class D>
-using CarrySlot = std::conditional_t<HWY_TARGET_IS_SVE, CarryStore<D>, hn::VFromD<D>>;
+using CarrySlot = std::conditional_t<HWY_HAVE_SCALABLE, CarryStore<D>, hn::VFromD<D>>;
 
 template <class D>
 struct Merger {
@@ -488,7 +488,7 @@ HWY_INLINE hn::VFromD<D> loadRunTail(D d, hn::TFromD<D>* block, size_t liveLanes
     // strict sub-vector. Stating it lets the compiler prune LoadNOr's
     // full-vector and zero-count arms, which our control flow already excludes.
     [[assume(liveLanes > 0 && liveLanes < hn::Lanes(d))]];
-    const hn::VFromD<D> maxFill = hn::Set(d, std::numeric_limits<T>::max());
+    const hn::VFromD<D> maxFill = hn::Set(d, hwy::PositiveInfOrHighestValue<T>());
     return hn::LoadNOr(maxFill, d, block, liveLanes);
 }
 
@@ -1575,8 +1575,8 @@ private:
         // the boundary for a refill (control flow only, never loaded). MAX in
         // every deeper buffer and the sentinel block — load-at-bottom drains DO
         // load guard slots as data; MAX bubbles to the discarded tail.
-        const T MIN = std::numeric_limits<T>::lowest();
-        const T MAX = std::numeric_limits<T>::max();
+        const T MIN = hwy::NegativeInfOrLowestValue<T>();
+        const T MAX = hwy::PositiveInfOrHighestValue<T>();
         std::fill(poolBase, poolBase + pairRegion, MIN);
         std::fill(poolBase + pairRegion, poolBase + outputOfs, MAX);
 
@@ -1812,7 +1812,7 @@ private:
             tree.template run<false>();
             frontier = tree.outputCursor();
             produced += static_cast<size_t>(frontier - tree.output());
-            *frontier = std::numeric_limits<T>::lowest();
+            *frontier = hwy::NegativeInfOrLowestValue<T>();
         }
     };
 

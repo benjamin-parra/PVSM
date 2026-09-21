@@ -6,7 +6,8 @@ tags: [reference]
 # API reference
 
 Everything is a template; `T` deduces from the pointer or spans. Supported keys:
-`u8/i8` through `u64/i64`, and `f32/f64`.
+`u8/i8` through `u64/i64`, and `f32/f64`. Floats may contain `±inf` (ordered as
+usual); `NaN` is unsupported (no total order).
 
 ## PVSM -- the sort
 

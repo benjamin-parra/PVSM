@@ -105,7 +105,7 @@ struct CarryStore {
 };
 
 template <class D>
-using CarrySlot = std::conditional_t<HWY_TARGET_IS_SVE, CarryStore<D>, hn::VFromD<D>>;
+using CarrySlot = std::conditional_t<HWY_HAVE_SCALABLE, CarryStore<D>, hn::VFromD<D>>;
 
 template <class D>
 struct Merger {
