@@ -1,0 +1,9 @@
+l3Total=512 MB l3=32 MB maxthreads=64
+[patagon int32 n=2^24 T=1] B in 1..8, auto@2ch=2 auto@12ch=2
+[patagon int32 n=2^26 T=1] B in 1..8, auto@2ch=2 auto@12ch=2
+[patagon int32 n=2^28 T=1] B in 1..8, auto@2ch=2 auto@12ch=2
+[patagon int64 n=2^24 T=1] B in 1..8, auto@2ch=2 auto@12ch=2
+[patagon int64 n=2^26 T=1] B in 1..8, auto@2ch=2 auto@12ch=2
+[patagon int64 n=2^28 T=1] B in 1..8, auto@2ch=4 auto@12ch=4
+l3Total=512 MB l3=32 MB maxthreads=64
+[patagon int64 n=2^28 T=16] B in 64..256, auto@2ch=16 auto@12ch=64

@@ -1,0 +1,25 @@
+l3Total=128 MB l3=32 MB maxthreads=32
+[logen int32 n=2^24 T=1] B in 2..8, auto@2ch=2 auto@8ch=2
+[logen int32 n=2^24 T=8] B in 4..64, auto@2ch=8 auto@8ch=8
+[logen int32 n=2^24 T=16] B in 8..128, auto@2ch=16 auto@8ch=16
+[logen int32 n=2^24 T=32] B in 16..256, auto@2ch=32 auto@8ch=32
+[logen int32 n=2^26 T=1] B in 2..8, auto@2ch=2 auto@8ch=2
+[logen int32 n=2^26 T=8] B in 4..64, auto@2ch=8 auto@8ch=16
+[logen int32 n=2^26 T=16] B in 8..128, auto@2ch=16 auto@8ch=32
+[logen int32 n=2^26 T=32] B in 16..256, auto@2ch=32 auto@8ch=64
+[logen int32 n=2^28 T=1] B in 2..8, auto@2ch=8 auto@8ch=8
+[logen int32 n=2^28 T=8] B in 4..64, auto@2ch=8 auto@8ch=64
+[logen int32 n=2^28 T=16] B in 8..128, auto@2ch=16 auto@8ch=128
+[logen int32 n=2^28 T=32] B in 16..256, auto@2ch=32 auto@8ch=256
+[logen int64 n=2^24 T=1] B in 2..8, auto@2ch=2 auto@8ch=2
+[logen int64 n=2^24 T=8] B in 4..64, auto@2ch=8 auto@8ch=8
+[logen int64 n=2^24 T=16] B in 8..128, auto@2ch=16 auto@8ch=16
+[logen int64 n=2^24 T=32] B in 16..256, auto@2ch=32 auto@8ch=32
+[logen int64 n=2^26 T=1] B in 2..8, auto@2ch=4 auto@8ch=4
+[logen int64 n=2^26 T=8] B in 4..64, auto@2ch=8 auto@8ch=32
+[logen int64 n=2^26 T=16] B in 8..128, auto@2ch=16 auto@8ch=64
+[logen int64 n=2^26 T=32] B in 16..256, auto@2ch=32 auto@8ch=128
+[logen int64 n=2^28 T=1] B in 2..16, auto@2ch=16 auto@8ch=16
+[logen int64 n=2^28 T=8] B in 4..128, auto@2ch=16 auto@8ch=128
+[logen int64 n=2^28 T=16] B in 8..256, auto@2ch=16 auto@8ch=256
+[logen int64 n=2^28 T=32] B in 16..512, auto@2ch=32 auto@8ch=512

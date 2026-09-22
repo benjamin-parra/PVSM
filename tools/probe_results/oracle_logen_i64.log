@@ -1,0 +1,2 @@
+l3Total=128 MB l3=32 MB maxthreads=32
+[logen int64 n=2^28 T=32] B in 16..512, auto@2ch=32 auto@8ch=512
