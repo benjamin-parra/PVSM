@@ -6,3 +6,6 @@
 [2026-09-22T06:14:09-03:00] oracle auto | loadavg 1.07 1.53 1.92
 [2026-09-22T06:16:30-03:00] sortonly_ref | loadavg 4.27 2.30 2.14
 [2026-09-22T06:17:39-03:00] python bench v2 | loadavg 3.95 2.57 2.24
+wrote results/summary_v1.md
+wrote results_v2/summary.md
+[2026-09-22T08:37:09-03:00] done | loadavg 1.45 2.41 2.14
