@@ -36,33 +36,25 @@ namespace PVSM { namespace internal {
     // tests at the new range (beyond the validated range is untested, not limited).
     inline constexpr size_t MAX_AUTO_BUCKETS = 512;
 
-    // Bucket count for the auto entry: size each block (and thus its per-bucket
-    // merge working set) to a thread's share of L3, never fewer than the threads
-    // OpenMP will run, capped at MAX_AUTO_BUCKETS.
-    //
-    // The block budget is l3Total / share, where `share` is how many threads
-    // effectively contend for L3 — driven by memChannels() (Hardware.hpp), the one
-    // thing cpuinfo can't read:
-    //   * Bandwidth-RICH (many channels): each of the T threads gets its own
-    //     l3Total/T, and shrinking blocks to fit it keeps the block sort
-    //     cache-resident → B grows with N and T (more buckets than threads). This
-    //     is the win measured on a 32-core / 8-channel Zen3 (~10-20% at 2^27-2^28).
-    //   * Bandwidth-POOR (few channels, e.g. a 2-channel laptop): that win is
-    //     masked by the memory wall, so blocks stay ~whole-L3 sized → B ≈ threads
-    //     (the broad-flat optimum measured there).
-    // `rich` maps channels → [0,1] (2→0, 8→1), calibrated on the two machines we
-    // have (2-ch laptop, 8-ch Zen3 server); no Zen5 yet for a third point. At the
-    // default 2 channels (and on any single-L3 part) this is byte-identical to the
-    // previous block≈L3 policy. See docs/origami_scaling_analysis.md §Edge 4.
+    // Bucket count for the auto entry. Oversplitting (B > threads) buys no
+    // parallelism; it only pays where it keeps the block sort cache-resident while the
+    // threads saturate DRAM, which only a bandwidth-rich machine can exploit. So:
+    //   * 1 thread: 1 — no merge at all (base sort + copy); any B-way merge only adds
+    //     work (VQSort alone was 15-25% faster than the best B at 1 thread).
+    //   * Bandwidth-POOR (memChannels() <= 2, the default): B = threads.
+    //   * Bandwidth-RICH (memChannels() > 2): blocks of ~L3/4 (8 MB on a 32 MB-CCD
+    //     Zen3/Zen4), never fewer buckets than threads: max(T, n*sizeof(T) / (L3/4)).
+    // Capped at MAX_AUTO_BUCKETS. Fitted to a full B sweep (tools/oracle.cpp) on a
+    // 32-core/8-ch Zen3 and a 64-core/12-ch Zen4 (worst loss vs the per-point best B:
+    // 4% / 0.6%); see tools/probe_results/A-REPORT.md and docs/05-choosing-B.md.
     template <typename T>
     inline size_t autoBucketCount(size_t size) {
         const size_t threads = static_cast<size_t>(omp_get_max_threads());
-        const size_t nbytes  = size * sizeof(T);
+        if (threads <= 1) return 1;
+        if (memChannels() <= 2) return min(threads, MAX_AUTO_BUCKETS);
 
-        const double rich   = clamp((memChannels() - 2) / 6.0, 0.0, 1.0);
-        const size_t share  = max<size_t>(1, static_cast<size_t>(threads * rich + 0.5));
-        const size_t budget = max<size_t>(l3TotalBytes() / share, sizeof(T));  // bytes/block
-
+        const size_t nbytes = size * sizeof(T);
+        const size_t budget = max<size_t>(l3Bytes() / 4, sizeof(T));  // bytes/block
         return min(max<size_t>(threads, (nbytes + budget - 1) / budget),
                    MAX_AUTO_BUCKETS);
     }
@@ -110,11 +102,16 @@ namespace PVSM {
     }
 
     // sort(in, out, n) — auto bucket count. Picks B via internal::autoBucketCount
-    // (rounded up to a power of two) and dispatches to the pipeline above. `in` is
-    // scratched; `out` holds exactly n.
+    // (rounded up to a power of two) and dispatches to the pipeline above; B = 1 means
+    // base sort + copy, no merge. `in` is scratched; `out` holds exactly n.
     template <class T>
     void sort(T* in, T* out, std::size_t n) {
         const std::size_t want = internal::autoBucketCount<T>(n);
+        if (want <= 1) {
+            internal::baseSort(in, n);
+            std::memcpy(out, in, n * sizeof(T));
+            return;
+        }
         // Dispatch to the smallest power of two >= want.
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (void)(... || ((std::size_t{2} << I) >= want
