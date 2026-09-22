@@ -1,0 +1,16 @@
+[patagon T=64 n=134217728] autoB=64  oracle: B=64 22.79 ms
+  probe sample=8388608 (1/16): picked B=128 -> 24.29 ms at n (loss 6.6% vs oracle), cost 45 ms / 12 sorts
+  probe sample=33554432 (1/4): picked B=128 -> 24.09 ms at n (loss 5.7% vs oracle), cost 102 ms / 12 sorts
+  auto B=64 -> 23.35 ms (loss 2.4% vs oracle)
+[patagon T=64 n=33554432] autoB=64  oracle: B=64 6.60 ms
+  probe sample=2097152 (1/16): picked B=64 -> 6.54 ms at n (loss -0.9% vs oracle), cost 12 ms / 9 sorts
+  probe sample=8388608 (1/4): picked B=64 -> 6.12 ms at n (loss -7.2% vs oracle), cost 32 ms / 9 sorts
+  auto B=64 -> 7.34 ms (loss 11.2% vs oracle)
+[patagon T=32 n=134217728] autoB=32  oracle: B=64 38.91 ms
+  probe sample=8388608 (1/16): picked B=32 -> 39.35 ms at n (loss 1.1% vs oracle), cost 37 ms / 9 sorts
+  probe sample=33554432 (1/4): picked B=64 -> 38.91 ms at n (loss -0.0% vs oracle), cost 134 ms / 12 sorts
+  auto B=32 -> 39.78 ms (loss 2.2% vs oracle)
+[patagon T=32 n=33554432] autoB=32  oracle: B=32 8.70 ms
+  probe sample=2097152 (1/16): picked B=32 -> 8.89 ms at n (loss 2.2% vs oracle), cost 12 ms / 9 sorts
+  probe sample=8388608 (1/4): picked B=32 -> 8.43 ms at n (loss -3.1% vs oracle), cost 35 ms / 9 sorts
+  auto B=32 -> 8.76 ms (loss 0.7% vs oracle)
