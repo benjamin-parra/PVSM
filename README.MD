@@ -143,27 +143,23 @@ carries the `include/` path for consumers.
 ## Bucket count and memory channels
 
 `PVSM::sort(p, n)` (auto-fit) picks the bucket count `B` from `N`, the thread
-count, L3 and the memory-channel knob:
+count and the L3 topology (cpuinfo):
 
 - **1 thread:** no merge at all — base sort + one copy (9–21% faster than the
   best `B`-way merge on one thread).
-- **2 channels (default):** `B = threads`. Oversplitting buys no parallelism, and
-  with little bandwidth its cache benefit is masked by the memory wall.
-- **More than 2 channels:** blocks of ~L3/4 (8 MB on a Zen3/Zen4 CCD), never fewer
-  buckets than threads (`B = threads` measured up to 20–28% slower at
-  2²⁶–2²⁸ on a 32-core / 8-channel Zen3 and a 64-core / 12-channel Zen4).
+- **Balance:** at least the smallest power of two `≥ max(4, threads)` that splits
+  evenly enough over the threads (6 threads → 16, 12 → 32). `B = 8` on 6 threads
+  leaves two threads with an extra round: measured 29–62% slower.
+- **Cache-resident blocks (3+ threads):** blocks of ~2× a thread's share of its
+  L3 (`L3 / threads on that L3`), so large inputs get more buckets than threads.
 
-Two ways to use it:
+Worst loss against the best `B` of a full sweep: 8.4% on a 2-channel 6-core Zen3,
+4.8% on a 32-core 8-channel Zen3, 1.5% on a 64-core 12-channel Zen4
+([docs/05-choosing-B.md](docs/05-choosing-B.md)). Or pass `B` explicitly:
 
-1. **Explicit** — pass the `B` you want:
-   ```cpp
-   PVSM::sort<64>(in, out, n);     // 64 buckets
-   ```
-2. **Auto-fit, channel-aware** — `cpuinfo` cannot read the channel count (it is
-   not in CPUID), so it is a manual knob: `memChannels()` in
-   [`include/pvsm/Hardware.hpp`](include/pvsm/Hardware.hpp) (default `2`), or at
-   configure time with `-DPVSM_MEM_CHANNELS=N`. Details and the sweep behind the
-   rule: [docs/05-choosing-B.md](docs/05-choosing-B.md).
+```cpp
+PVSM::sort<64>(in, out, n);     // 64 buckets
+```
 
 ## Correctness & benchmark
 

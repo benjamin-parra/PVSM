@@ -58,8 +58,8 @@ bool more = bool(s);            // true while not drained (== !s.done())
 
 ## Configure
 
-- `-DPVSM_MEM_CHANNELS=N` (or `memChannels()` in `include/pvsm/Hardware.hpp`): the
-  memory-channel knob the auto bucket count uses. See [[05-choosing-B]].
+- `-DPVSM_MEM_CHANNELS=N` (or `memChannels()` in `include/pvsm/Hardware.hpp`): kept for
+  compatibility; the auto bucket count no longer reads it. See [[05-choosing-B]].
 
 Where each piece lives: [[source-map]]. How it explains itself: [[03-how-the-sort-works]],
 [[04-how-the-merge-works]].

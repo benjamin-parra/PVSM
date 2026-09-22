@@ -46,7 +46,8 @@ cmake --build build -j
 ```
 
 - Built executables land in `bin/` (gitignored).
-- `-DPVSM_MEM_CHANNELS=N` sets the memory-channel knob ([[05-choosing-B]]).
+- `-DPVSM_MEM_CHANNELS=N` sets the memory-channel knob (unused by the auto rule since
+  the per-thread-L3 policy; [[05-choosing-B]]).
 - The Origami comparison in `pvsm_bench` is **optional and off by default** (Origami is
   GPLv3 and not bundled). Place its headers under `third_party/origami/` and configure
   with `-DPVSM_BENCH_ORIGAMI=ON` to enable it.

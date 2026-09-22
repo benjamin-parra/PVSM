@@ -2551,7 +2551,7 @@ namespace PVSM { namespace internal {
     //   * 1 thread: 1 — no merge (base sort + copy was 9-21% faster than any B >= 2).
     //   * Balance: the block sort is a static schedule of B blocks over T threads, so B
     //     is the smallest power of two >= max(4, T) whose rounds are within 1/8 of even
-    //     (T=6 -> 16, T=12 -> 32; B = 8 blocks on 6 threads cost 25-60%).
+    //     (T=6 -> 16, T=12 -> 32; B = 8 blocks on 6 threads cost 29-62%).
     //   * T > 2: blocks of ~2x a thread's share of its L3 — share = L3 / (threads on
     //     that L3), threads = min(T, logical processors per L3) — never fewer buckets
     //     than the balance term. Two threads do not saturate memory: bigger blocks win.

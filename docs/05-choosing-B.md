@@ -16,62 +16,57 @@ PVSM::sort(in, out, n);       // auto: B chosen for you
 
 ## The intuition first
 
-`B` is parallelism, not speed: with `T` threads, `B = T` already gives every thread one
-block to sort and one bucket to merge. Cutting finer (`B > T`) buys no extra
-parallelism -- it only makes each block smaller. That pays in exactly one situation:
-when the `T` threads together saturate DRAM, so the block sort is bandwidth-bound, and
-smaller blocks keep it cache-resident. Only a bandwidth-rich machine (many memory
-channels) gets there with headroom to spare; on a 2-channel desktop the merge hits the
-same wall anyway. And with one thread there is nothing to parallelize: any merge is
-pure extra work.
+`B` is parallelism first: with `T` threads, `B >= T` gives every thread a block to sort
+and a bucket to merge. Two effects decide how far past `T` to go:
+
+1. **Balance.** The block sort is a static schedule of `B` blocks over `T` threads. If
+   `T` does not divide `B` (B is a power of two, T often is not: 6, 12, 24, 48...), some
+   threads sort one block more than others: 8 blocks on 6 threads is two rounds for two
+   threads, one for the rest. Measured: 29-62% slower than a balanced `B`.
+2. **Cache-resident blocks.** Once the threads together are bandwidth-bound, smaller
+   blocks keep each thread's block sort inside its share of L3. The best block was
+   ~2x a thread's L3 share on all three machines measured -- including the 2-channel
+   desktop. With one or two threads memory is not the bottleneck and bigger blocks
+   (a cheaper, narrower merge) win; with one thread any merge is pure extra work.
 
 So the auto rule is (`T` = `omp_get_max_threads()`, `s` = `sizeof(T)`):
 
 | case | B |
 |---|---|
 | `T == 1` | **1** -- no merge: base sort (VQSort) in place + one copy to `out` |
-| `memChannels() <= 2` (default) | `T` |
-| `memChannels() > 2` | $\max\big(T,\ \lceil n \cdot s / (\text{L3}/4) \rceil\big)$ |
+| `T >= 2` | smallest power of two `>= max(4, T)` with rounds within 1/8 of even: `ceil(B/T)*T <= 9/8 B` (T=6 -> 16, T=12 -> 32) |
+| `T >= 3` | at least $\lceil n \cdot s \,/\, (2 \cdot \text{L3} / \min(T, P_{L3})) \rceil$ |
 
 rounded up to a power of two, capped at `MAX_AUTO_BUCKETS = 256` (an explicit
-`sort<512, int64_t>` needs ~8.4 MB of the caller's stack). `L3` is the size of
-one L3 instance (`l3Bytes()`, from cpuinfo): `L3/4` is 8 MB on a Zen3/Zen4 CCD.
+`sort<512, int64_t>` needs ~8.4 MB of the caller's stack). `L3` is one L3 instance and
+$P_{L3}$ the logical processors sharing it (`l3Bytes()`, `l3Sharers()`, from cpuinfo);
+with `OMP_PROC_BIND=close` the first `min(T, P_L3)` threads share one L3.
 
 ## Where the rule comes from
 
-A full sweep (`tools/oracle.cpp`, sort-only, best-of-5) over `T` in {1, T/4, T/2, T},
-`n` in {2^24, 2^26, 2^28}, int32/int64 and `B` in {T/2 .. 8T} on a 32-core / 8-channel
-Zen3 (logen) and a 64-core / 12-channel Zen4 (patagon). Findings
-(`tools/probe_results/A-REPORT.md`):
+Full sweeps (`tools/oracle.cpp`, sort-only, best-of-5) of `B` from `T/2` to `8T` (and
+more where needed) for int32/int64 at `n` = 2^24, 2^26, 2^28 on a 6c/12t 2-channel Zen3
+desktop (T = 1, 2, 3, 4, 6, 12), a 32-core 8-channel Zen3 (T = 1, 8, 12, 16, 24, 32) and
+a 64-core 12-channel Zen4 (T = 1, 16, 24, 32, 48, 64). The full tables are in
+`tools/probe_results/A-REPORT.md`. Worst loss of the rule against the per-point best
+`B`: 8.4% (desktop), 4.8%, 1.5%; the previous `l3Total / share` rule lost up to 60%.
 
-- **1 thread:** VQSort in place + one copy is 9-21% faster than the best `B`-way merge.
-- **2^24:** `B = T` is optimal at every `T`.
-- **2^26-2^28 on the rich machines:** the optimum is the `B` that makes a block
-  ~8 MB (2x a core's share of its 32 MB L3), never below `T`. `B = T` there loses up
-  to 20-28%.
-- The rule's worst loss against the per-point best `B` is 4.0% (logen) and 0.6%
-  (patagon); the previous `l3Total / share` rule lost up to 31% / 20%.
+The earlier belief that a few-channel machine wants `B = T` did not survive the sweep:
+on the 2-channel desktop `B = T` loses 22-67% at T = 3, 6, 12 (balance) and up to 15% at
+T = 4 (cache), and the best block size follows the per-thread L3 share exactly as on
+the servers.
 
 ## Memory channels
 
-`cpuinfo` cannot read the channel count (it is not in CPUID), so it is a **manual
-knob**, defaulting to 2:
-
-```cpp
-// include/pvsm/Hardware.hpp -> memChannels()  (default 2)
-// or at configure time:
-cmake -S . -B build -DPVSM_MEM_CHANNELS=8
-```
-
-The rule only asks "more than 2?". Only 2, 8 and 12 channels have been measured;
-3-7 channels are treated as rich without evidence either way.
+`memChannels()` / `-DPVSM_MEM_CHANNELS=N` still exist for build compatibility, but the
+auto rule no longer reads them: the per-thread L3 share explained the optimum on 2, 8
+and 12 channels alike.
 
 ## Practical guidance
 
 - **Just sorting?** Use auto (`PVSM::sort(in, out, n)`) and move on.
-- **Multi-channel server?** Set `PVSM_MEM_CHANNELS` to your real channel count so auto
-  can widen `B` at large `n`, or pass `B` explicitly (`n * sizeof(T) / 8 MB`, at least
-  your thread count).
+- **Tuning by hand?** Start from the auto `B` (`PVSM::internal::autoBucketCount<T>(n)`,
+  rounded up to a power of two) and sweep a factor of 2 either way.
 - **Reproducible benchmarks?** Pass `B` explicitly so the choice does not move with
   `omp_get_max_threads()`.
 
