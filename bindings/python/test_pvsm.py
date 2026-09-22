@@ -39,6 +39,28 @@ for dt in DTYPES:
 # duplicates-heavy
 a = rng.integers(0, 16, size=1_000_000, dtype=np.int32)
 if not np.array_equal(np.sort(a), pvsm.sorted(a.copy())): fails += 1; print("FAIL dup-heavy i32")
+# out= : writes into the caller's buffer and returns it; rejects bad buffers
+a = rng.integers(-1000, 1000, size=100_003, dtype=np.int64)
+ref = np.sort(a)
+o = np.full_like(a, 7)
+r = pvsm.sorted(a.copy(), out=o)
+if not (r is o or np.shares_memory(r, o)) or not np.array_equal(o, ref): fails += 1; print("FAIL out= result")
+for bad, why in ((np.empty(100_003, np.int32), "dtype"), (np.empty(100_002, np.int64), "length"),
+                 (np.empty(200_006, np.int64)[::2], "contiguity"), (np.empty((2, 100_003), np.int64), "ndim")):
+    try:
+        pvsm.sorted(a.copy(), out=bad); fails += 1; print(f"FAIL out= accepted bad {why}")
+    except (TypeError, ValueError):
+        pass
+ro = np.empty_like(a); ro.flags.writeable = False
+try:
+    pvsm.sorted(a.copy(), out=ro); fails += 1; print("FAIL out= accepted read-only")
+except ValueError:
+    pass
+b = a.copy()
+try:
+    pvsm.sorted(b, out=b); fails += 1; print("FAIL out= accepted aliasing")
+except ValueError:
+    pass
 print(f"correctness: {'OK' if fails == 0 else f'{fails} FAIL'}")
 
 if "--no-bench" in sys.argv: sys.exit(fails)
