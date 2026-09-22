@@ -653,7 +653,97 @@ Por lo tanto no escribí un diseño en `docs/reference/` (la condición era acer
 regla). Si se retoma: medir c_sort con T hilos concurrentes (un bloque por hilo, captura la
 contención) en vez de 1 hilo + BW, y cachear BW por máquina en lugar de medirlo por llamada.
 
-@A4@
+## A4 — Bench Python
+
+Detalle completo en `bench/python/REPORT.md` y `bench/python/results/summary.md`. Nota: la
+máquina local es de **2 canales** y no es plataforma de evaluación; el bench valida el binding y
+compara con numpy/polars/pyarrow/torch/numba en igualdad.
+
+Cambios:
+- (a) `pvsm.sorted(a, B=0, out=None)` en `bindings/python/pvsm_py.cpp`: escribe en `out` y lo
+  devuelve; valida dtype, 1-D, longitud, C-contigüidad, escritura y no-solapamiento con `a`
+  (tests nuevos en `test_pvsm.py`, OK). Commit `73d1ef1`.
+- (b) `bench/python/bench_sorts.py` protocolo v2: entrada copiada y buffers de salida (`out=` de
+  pvsm, `out=(values, indices)` de torch) reservados y pre-tocados **fuera** del timer; `numpy` =
+  `np.sort(b)` (paga su copia interna y una salida fría, documentado) y `numpy.inplace` =
+  `b.sort()` como columna aparte (ídem para el wheel de PyPI); columna `minflt` (faltas de página
+  menores en el timer) y `protocol`; `--outdir`, `PVSM_BINDING`. Polars/pyarrow/`pvsm.sort` siguen
+  reservando dentro (sus APIs no aceptan salida).
+- (c) Fila de referencia *C++ sort-only (PVSM auto)* (`tools/sortonly_ref.cpp` →
+  `sortonly_local.csv`) y tabla "binding overhead" en `summarize.py --cxx-ref`.
+- El run v1 (`--suite all`) terminó sin tocarlo (0 casos incompletos); su resumen quedó en
+  `results/summary_v1.md`. v2 = `--suite main`, T ∈ {1, 6, 12}, en `results_v2/`, y
+  `results/summary.md` es el de v2.
+- `bench/python/` está ignorado por `.gitignore` (`bench/*`), así que esos archivos quedan fuera
+  del branch, como antes; la copia de trabajo está en `~/Proyectos/PVSM/bench/python/` (y los
+  originales en `*.v1`).
+
+### Binding overhead: pvsm.sorted (Python, out= pre-touched) / C++ sort-only, median
+
+| T | int32 1e6 | int32 1e7 | int32 1e8 | int64 1e6 | int64 1e7 | int64 1e8 | float32 1e6 | float32 1e7 | float32 1e8 | float64 1e6 | float64 1e7 | float64 1e8 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 12 | 1.00 | 1.01 | 0.97 | 1.13 | 1.07 | 1.01 | 0.99 | 0.89 | 1.03 | 0.73 | 1.03 | 1.03 |
+| 6 | 1.08 | 1.02 | 1.02 | 1.00 | 1.02 | 1.01 | 0.91 | 1.00 | 0.99 | 1.00 | 1.02 | 0.99 |
+| 1 | 1.05 | 1.04 | 0.96 | 1.10 | 1.01 | 0.96 | 1.12 | 0.96 | 0.97 | 1.03 | 0.96 | 0.97 |
+
+### ns/element, uniform, thread limit 12 (median; best per column in bold)
+
+`C++ sort-only (PVSM auto)`: tools/sortonly_ref.cpp at the same thread count, not a Python call; it is excluded from the bold. The B it used is in the full-detail note below.
+
+| lib | int32 1e6 | int32 1e7 | int32 1e8 | int64 1e6 | int64 1e7 | int64 1e8 | float32 1e6 | float32 1e7 | float32 1e8 | float64 1e6 | float64 1e7 | float64 1e8 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| numpy | 1.54 | 1.55 | 2.99 | 3.65 | 3.81 | 12.88 | 2.27 | 1.87 | 3.39 | 3.67 | 4.86 | 13.30 |
+| numpy.inplace | 1.62 | **1.15** | 2.61 | 2.47 | 3.02 | 6.01 | 1.99 | 1.54 | 3.00 | 2.70 | 4.19 | 6.35 |
+| numpy-pypi | 4.57 | 5.41 | 6.11 | 9.65 | 11.01 | 18.12 | 4.86 | 5.68 | 6.46 | 8.49 | 9.65 | 16.88 |
+| numpy-pypi.inplace | 4.32 | 5.01 | 5.78 | 8.62 | 10.22 | 11.93 | 4.63 | 5.28 | 6.11 | 7.56 | 8.91 | 10.51 |
+| numba | 50.97 | 60.41 | 68.90 | 52.24 | 60.91 | 69.27 | 72.13 | 84.34 | 95.91 | 72.24 | 85.12 | 96.08 |
+| pvsm.sorted | **1.20** | 1.18 | **1.41** | **2.35** | **2.68** | **3.10** | **1.31** | **1.29** | **1.49** | **2.33** | **2.58** | **3.18** |
+| pvsm.sort | 1.45 | 1.88 | 1.75 | 4.58 | 3.61 | 5.68 | 1.36 | 1.96 | 1.80 | 4.58 | 3.53 | 5.35 |
+| polars | 3.66 | 3.77 | 4.52 | 4.13 | 4.54 | 6.77 | 4.37 | 4.63 | 5.16 | 4.64 | 5.45 | 7.00 |
+| pyarrow.sort_indices | 72.59 | 100.41 | 139.18 | 74.43 | 118.69 | 162.62 | 87.69 | 118.01 | 159.49 | 89.45 | 135.85 | 179.75 |
+| pyarrow.sort | 72.99 | 102.93 | 138.80 | 75.03 | 120.44 | 160.05 | 88.22 | 121.11 | 159.64 | 90.27 | 135.70 | 181.94 |
+| torch | 42.11 | 10.45 | 15.07 | 6.88 | 24.35 | 30.07 | 80.25 | 88.07 | 98.52 | 81.44 | 87.48 | 100.26 |
+| *C++ sort-only (PVSM auto)* | *1.20* | *1.17* | *1.45* | *2.07* | *2.51* | *3.07* | *1.32* | *1.46* | *1.44* | *3.17* | *2.50* | *3.10* |
+
+### Mejor configuración de cada biblioteca frente a pvsm.sorted a T=12
+
+median(lib en su mejor T) / median(pvsm.sorted, T=12); > 1 = pvsm más rápido.
+
+| vs (its best T) | int32 1e6 | int32 1e7 | int32 1e8 | int64 1e6 | int64 1e7 | int64 1e8 | float32 1e6 | float32 1e7 | float32 1e8 | float64 1e6 | float64 1e7 | float64 1e8 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| numpy | 1.21 (T6) | 1.31 (T12) | 1.98 (T6) | 1.31 (T6) | 1.42 (T12) | 4.16 (T12) | 1.49 (T6) | 1.44 (T12) | 2.14 (T6) | 1.57 (T6) | 1.82 (T6) | 3.92 (T6) |
+| numpy.inplace | 1.03 (T6) | 0.97 (T12) | 1.74 (T6) | 0.90 (T6) | 1.13 (T12) | 1.71 (T6) | 1.29 (T6) | 1.19 (T12) | 1.91 (T6) | 1.16 (T6) | 1.51 (T6) | 1.77 (T6) |
+| numpy-pypi | 3.78 (T1) | 4.56 (T1) | 4.33 (T6) | 4.09 (T6) | 4.09 (T6) | 5.84 (T1) | 3.71 (T12) | 4.39 (T12) | 4.34 (T6) | 3.65 (T1) | 3.73 (T1) | 5.31 (T12) |
+| numpy-pypi.inplace | 3.59 (T12) | 4.23 (T1) | 4.10 (T1) | 3.68 (T12) | 3.82 (T12) | 3.84 (T1) | 3.53 (T12) | 4.08 (T1) | 4.10 (T6) | 3.25 (T1) | 3.45 (T1) | 3.30 (T6) |
+| numba | 42.37 (T12) | 51.01 (T12) | 48.90 (T1) | 22.26 (T1) | 22.74 (T6) | 22.34 (T6) | 54.79 (T1) | 65.11 (T1) | 64.41 (T1) | 30.86 (T6) | 32.92 (T6) | 30.19 (T1) |
+| pvsm.sort | 1.08 (T6) | 1.51 (T6) | 1.24 (T12) | 1.43 (T6) | 1.35 (T12) | 1.79 (T6) | 1.04 (T12) | 1.51 (T6) | 1.21 (T12) | 1.53 (T6) | 1.37 (T12) | 1.68 (T12) |
+| polars | 3.04 (T12) | 3.18 (T12) | 3.21 (T12) | 1.76 (T12) | 1.70 (T12) | 2.18 (T12) | 3.34 (T12) | 3.58 (T12) | 3.47 (T12) | 2.00 (T12) | 2.11 (T12) | 2.20 (T12) |
+| pyarrow.sort_indices | 60.33 (T12) | 84.70 (T1) | 98.16 (T6) | 31.71 (T1) | 44.13 (T6) | 51.58 (T6) | 66.95 (T1) | 91.04 (T1) | 107.16 (T1) | 38.36 (T1) | 52.39 (T1) | 56.50 (T12) |
+| pyarrow.sort | 60.33 (T6) | 84.81 (T1) | 98.36 (T1) | 31.76 (T6) | 44.20 (T6) | 51.64 (T12) | 66.96 (T1) | 91.01 (T1) | 107.12 (T1) | 38.36 (T6) | 52.39 (T6) | 57.19 (T12) |
+| torch | 2.41 (T6) | 8.58 (T6) | 10.50 (T6) | 2.93 (T12) | 8.56 (T6) | 9.26 (T6) | 56.01 (T6) | 67.56 (T1) | 66.03 (T6) | 32.26 (T6) | 33.39 (T1) | 31.51 (T12) |
+
+### Lectura
+
+- **pvsm.sorted es el más rápido en 11 de 12 columnas a T=12** (la excepción: int32 1e7, donde
+  `numpy.inplace` de Arch, que usa OpenMP, empata dentro del ruido: 1.15 vs 1.18 ns/el). Frente
+  a la mejor configuración de cada rival: numpy in-place 0.9–1.9×, numpy `np.sort` 1.2–4.2×,
+  polars 1.7–3.6×, torch ≥ 2.4×, numpy de PyPI (sin OpenMP) 3.3–5.8×, pyarrow y numba > 20×.
+- **A 1 hilo** pvsm.sorted usa B=1 (VQSort + una copia a `out`). En 32 bits empata o gana por
+  poco a numpy in-place (int32 1e8: 5.46 vs 5.78–5.87 ns/el); en 64 bits **pierde 8–20 % frente
+  a `ndarray.sort` in-place** (int64 1e8: 12.35 vs 11.28; float64: 12.65 vs 10.50 del wheel de
+  PyPI), que no hace la copia, y gana 1.5–1.7× a `np.sort` (19–21 ns/el, que sí la hace, a cold).
+  En v1 pvsm pagaba 26–27 ns/el a 1e8 64-bit con 1 hilo (merge 64-way en un hilo con la política
+  vieja + salida fría).
+- **numpy de Arch es multihilo** (cpu/wall 4–8 a T=6/12); el wheel de PyPI no. Cualquier
+  comparación con numpy debe decir qué build usa.
+- **`np.sort` vs `ndarray.sort`**: a 1e8 64-bit la copia interna + salida fría de `np.sort`
+  duplica el tiempo (12.9 vs 6.0 ns/el a T=12). La comparación justa con `pvsm.sorted(out=)` es la
+  columna `numpy.inplace` (ninguno de los dos paga reserva ni copia en el timer).
+- **torch**: float32/float64 a 70–100 ns/el tanto en v1 como en v2 (no es el `out=`); los enteros
+  son 5–10× más rápidos. pyarrow y numba son de un solo hilo.
+- **T=6 vs T=12**: pvsm gana 11–18 % con SMT a 1e7–1e8; numpy de Arch in-place es mejor a T=6
+  que a T=12 en 1e8.
+
 
 ## Lo que queda abierto
 
