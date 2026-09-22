@@ -28,10 +28,12 @@ while pgrep -f "^[^ ]*python[^ ]* [^ ]*bench_gpu" >/dev/null && [ $(( $(date +%s
 
 export OMP_PROC_BIND=close OMP_PLACES=cores OMP_WAIT_POLICY=passive
 ulimit -s unlimited
-say "oracle"
-/tmp/pvsm_oracle local 2 1,3,6,12 24,26,28 > "$R/oracle_local.csv" 2> "$R/oracle_local.log"
+if [ ! -s "$R/oracle_local.csv" ]; then
+  say "oracle"
+  /tmp/pvsm_oracle local 2 1,3,6,12 24,26,28 > "$R/oracle_local.csv" 2> "$R/oracle_local.log"
+fi
 say "oracle auto"
-/tmp/pvsm_oracle local 2 1,3,6,12 24,26,28 int32,int64 0 > "$R/oracle_local_auto.csv" 2> "$R/oracle_local_auto.log"
+/tmp/pvsm_oracle local 2 1,2,3,4,6,12 24,26,28 int32,int64 0 > "$R/oracle_local_auto.csv" 2> "$R/oracle_local_auto.log"
 say "sortonly_ref"
 /tmp/pvsm_sortonly_ref local 1,6,12 > "$R/sortonly_local.csv" 2> "$R/sortonly_local.log"
 unset OMP_PROC_BIND OMP_PLACES OMP_WAIT_POLICY
