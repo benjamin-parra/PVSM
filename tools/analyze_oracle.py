@@ -75,7 +75,7 @@ def rules():
     for blk in ("L3/4",):
         R[f"T=1 -> 1; ch>2 -> max(T, n*s/({blk})); else T"] = (
             lambda h, s, n, T: 1 if T == 1 else
-            (p2(max(T, n * s / (MACH[h]["l3"] / 4))) if MACH[h]["ch"] > 2 else p2(T)))
+            (min(256, p2(max(T, n * s / (MACH[h]["l3"] / 4)))) if MACH[h]["ch"] > 2 else p2(T)))
     return R
 
 
