@@ -18,7 +18,7 @@ fi
 case $host in logen) def="logen 8 1,8,16,32" ;; patagon) def="patagon 12 1,16,32,64" ;; esac
 args=${*:-$def}
 tar czf /tmp/pvsm_$tool.tgz include tools/$tool.cpp
-FLAGS="-std=c++23 -O3 -march=native -fopenmp -w -fpermissive -Iinclude"
+FLAGS="-std=c++23 -O3 -march=native -fopenmp -w -fpermissive -Iinclude ${EXTRA_FLAGS:-}"   # EXTRA_FLAGS=-DPVSM_MEM_CHANNELS=8
 ENVS="OMP_PROC_BIND=close OMP_PLACES=cores OMP_WAIT_POLICY=passive"
 case $host in
 logen)

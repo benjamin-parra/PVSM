@@ -27,7 +27,7 @@ def p2(x):
 def load():
     t = collections.defaultdict(dict)     # (host,type,n,T) -> {B: ms}
     vq = {}                               # (host,type,n) -> ms
-    auto = collections.defaultdict(dict)  # (host,type,n,T) -> {method: B}
+    auto = collections.defaultdict(dict)  # (host,type,n,T) -> {method: B}; "shipped": (B, ms)
     for host in MACH:
         files = sorted(glob.glob(os.path.join(RES, f"oracle_{host}.csv"))) + \
                 sorted(glob.glob(os.path.join(RES, f"oracle_{host}_*.csv")))
@@ -40,6 +40,8 @@ def load():
                     t[k][int(r["B"])] = float(r["best_ms"])
                 elif r["method"] == "vqsort1":
                     vq[k[:3]] = float(r["best_ms"])
+                elif r["method"] == "auto":   # the library's auto entry as compiled (new policy)
+                    auto[k]["shipped"] = (int(r["B"]), float(r["best_ms"]))
                 elif r["method"].startswith("auto"):
                     auto[k]["cur2ch" if r["method"] == "auto2ch" else "curCh"] = int(r["B"])
     return t, vq, auto
@@ -75,6 +77,26 @@ def rules():
             lambda h, s, n, T: 1 if T == 1 else
             (p2(max(T, n * s / (MACH[h]["l3"] / 4))) if MACH[h]["ch"] > 2 else p2(T)))
     return R
+
+
+def shipped_section(t, auto, w):
+    ks = sorted(k for k in auto if "shipped" in auto[k] and k in t)
+    if not ks:
+        return
+    w("\n### New policy as shipped: PVSM::sort(in, out, n) auto entry, measured\n")
+    w("Built with -DPVSM_MEM_CHANNELS=<real>; separate run (oracle_<host>_auto.csv), best-of-5. "
+      "`vs oracle` = shipped time / oracle best - 1 (different runs, so ±2-3% is run-to-run noise).\n")
+    w("| host | type | n | T | shipped B | shipped ms | oracle B | oracle ms | vs oracle |")
+    w("|---|---|---|---|---|---|---|---|---|")
+    worst = collections.defaultdict(float)
+    for k in ks:
+        B, ms = auto[k]["shipped"]
+        d = t[k]
+        b = min(d, key=d.get)
+        worst[k[0]] = max(worst[k[0]], ms / d[b] - 1)
+        w(f"| {k[0]} | {k[1]} | 2^{int(math.log2(k[2]))} | {k[3]} | {B} | {ms:.1f} | {b} | {d[b]:.1f} | {100 * (ms / d[b] - 1):+.1f}% |")
+    w("")
+    w("worst: " + ", ".join(f"{h} {100 * v:+.1f}%" for h, v in worst.items()) + "\n")
 
 
 CHOSEN = "T=1 -> 1; ch>2 -> max(T, n*s/(L3/4)); else T"
@@ -190,6 +212,7 @@ def main():
         b = min(d, key=d.get)
         w(f"| {k[0]} | {k[1]} | 2^{int(math.log2(k[2]))} | {k[3]} | {b} | " +
           " | ".join(detail.get((s, k), "") for s in show) + " |")
+    shipped_section(t, auto, w)
     profile_section(t, w, detail)
     out = "\n".join(L) + "\n"
     print(out)

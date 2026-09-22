@@ -12,7 +12,8 @@
 //   g++ -std=c++23 -O3 -march=native -fopenmp oracle.cpp -Iinclude -lhwy -lhwy_contrib -lcpuinfo -o oracle
 //   OMP_PROC_BIND=close OMP_PLACES=cores ./oracle <host> <channels> <T,T,..> [log2n,..=24,26,28] [types=int32,int64] [B,B,..]
 //
-// B = 1 means "no merge": base-sort the whole input in place (VQSort) + memcpy to out, i.e.
+// B = 0 is the library's auto entry (PVSM::sort(in, out, n)) as compiled — build with
+// -DPVSM_MEM_CHANNELS=<real> to validate the shipped policy. B = 1 means "no merge": base-sort the whole input in place (VQSort) + memcpy to out, i.e.
 // what a 1-thread auto path could do instead of a B-way merge. The optional B list replaces
 // the default sweep set (used to fill in points a candidate rule picks but the sweep missed).
 //
@@ -36,6 +37,7 @@ static double ms_since(clk::time_point t0) {
 template <class T, size_t B> void runB(T* in, T* out, size_t n) { PVSM::sort<B, T>(in, out, n); }
 template <class T> void sortB(size_t B, T* in, T* out, size_t n) {
     switch (B) {
+        case 0: PVSM::sort<T>(in, out, n); return;   // the library's auto entry, as shipped
         case 1: PVSM::internal::baseSort(in, n); std::memcpy(out, in, n * sizeof(T)); return;  // no merge
         case 2: return runB<T, 2>(in, out, n);     case 4: return runB<T, 4>(in, out, n);
         case 8: return runB<T, 8>(in, out, n);     case 16: return runB<T, 16>(in, out, n);
@@ -112,7 +114,7 @@ void sweep(const char* host, const char* tname, int channels, const std::vector<
                     auto t0 = clk::now(); sortB<T>(B, in.data(), out.data(), n); t.push_back(ms_since(t0));
                 }
                 if (!std::is_sorted(out.begin(), out.end())) { fprintf(stderr, "PVSM WRONG B=%zu\n", B); std::exit(2); }
-                emit(thr, "pvsm", B, t);
+                emit(thr, B == 0 ? "auto" : "pvsm", B == 0 ? PVSM::internal::autoBucketCount<T>(n) : B, t);
             }
             printf("%s,%d,%s,%zu,auto2ch,%zu,,,\n%s,%d,%s,%zu,autoCh%d,%zu,,,\n",
                    host, thr, tname, n, a2, host, thr, tname, n, channels, aC);
