@@ -33,6 +33,8 @@ def load():
         files = sorted(glob.glob(os.path.join(RES, f"oracle_{host}.csv"))) + \
                 sorted(glob.glob(os.path.join(RES, f"oracle_{host}_*.csv")))
         for f in files:
+            if f.endswith("_paired.csv"):   # auto vs oracle-best in one run: paired_section
+                continue
             for r in csv.DictReader(open(f)):
                 if r["host"] in ("host", None) or r.get("method") is None:
                     continue
@@ -104,6 +106,35 @@ def rules():
             lambda h, s, n, T: 1 if T == 1 else
             (min(256, p2(max(T, n * s / (MACH[h]["l3"] / 4)))) if MACH[h]["ch"] > 2 else p2(T)))
     return R
+
+
+def paired_section(w):
+    rows = []
+    for host in MACH:
+        f = os.path.join(RES, f"oracle_{host}_paired.csv")
+        if not os.path.exists(f):
+            continue
+        cur = {}
+        for r in csv.DictReader(open(f)):
+            if r["host"] == "host" or r["method"] not in ("auto", "pvsm"):
+                continue
+            k = (host, r["type"], int(r["n"]), int(r["T"]))
+            cur.setdefault(k, {})[r["method"]] = (int(r["B"]), float(r["best_ms"]))
+        rows += [(k, v) for k, v in sorted(cur.items()) if len(v) == 2]
+    if not rows:
+        return
+    w("\n### Paired validation: shipped auto vs the oracle-best B, same invocation\n")
+    w("Each line is one `oracle` invocation measuring B=0 (auto) and the oracle's best B back to back "
+      "(best-of-5 each), which removes the run-to-run drift of the shared node.\n")
+    w("| host | type | n | T | auto B | auto ms | oracle B | oracle-B ms | auto vs oracle-B |")
+    w("|---|---|---|---|---|---|---|---|---|")
+    worst = collections.defaultdict(float)
+    for k, v in rows:
+        (ba, ta), (bo, to) = v["auto"], v["pvsm"]
+        worst[k[0]] = max(worst[k[0]], ta / to - 1)
+        w(f"| {k[0]} | {k[1]} | 2^{int(math.log2(k[2]))} | {k[3]} | {ba} | {ta:.1f} | {bo} | {to:.1f} | {100 * (ta / to - 1):+.1f}% |")
+    w("")
+    w("worst: " + ", ".join(f"{h} {100 * x:+.1f}%" for h, x in worst.items()) + "\n")
 
 
 def shipped_section(t, auto, w):
@@ -240,6 +271,7 @@ def main():
         w(f"| {k[0]} | {k[1]} | 2^{int(math.log2(k[2]))} | {k[3]} | {b} | " +
           " | ".join(detail.get((s, k), "") for s in show) + " |")
     shipped_section(t, auto, w)
+    paired_section(w)
     profile_section(t, w, detail)
     out = "\n".join(L) + "\n"
     print(out)
