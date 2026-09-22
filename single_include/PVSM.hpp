@@ -2526,12 +2526,13 @@ namespace PVSM { namespace internal {
 
     using namespace std;
 
-    // Largest bucket count the auto entry (autoBucketCount) will choose. It fits
-    // each block to ~cache size, but never picks more buckets than this. The merge
-    // kernel itself has NO hard run-count limit; 512 covers <=512-way parallelism
-    // on today's largest nodes. To go higher, raise this AND re-run the kernel
-    // tests at the new range (beyond the validated range is untested, not limited).
-    inline constexpr size_t MAX_AUTO_BUCKETS = 512;
+    // Largest bucket count the auto entry (autoBucketCount) will choose. The merge
+    // kernel itself has NO hard run-count limit, but sort<B> keeps a B x B run table
+    // on the calling thread's stack: sort<512, int64_t> needs ~8.4 MB, more than the
+    // default 8 MB main-thread stack (it segfaults), sort<256, int64_t> ~2.1 MB. In the
+    // full B sweep 512 was never the best B (10-11% behind 256 where it was reachable),
+    // so the auto path stops at 256. Explicit sort<512> still needs a larger stack.
+    inline constexpr size_t MAX_AUTO_BUCKETS = 256;
 
     // Bucket count for the auto entry. Oversplitting (B > threads) buys no
     // parallelism; it only pays where it keeps the block sort cache-resident while the

@@ -33,7 +33,8 @@ So the auto rule is (`T` = `omp_get_max_threads()`, `s` = `sizeof(T)`):
 | `memChannels() <= 2` (default) | `T` |
 | `memChannels() > 2` | $\max\big(T,\ \lceil n \cdot s / (\text{L3}/4) \rceil\big)$ |
 
-rounded up to a power of two, capped at `MAX_AUTO_BUCKETS = 512`. `L3` is the size of
+rounded up to a power of two, capped at `MAX_AUTO_BUCKETS = 256` (an explicit
+`sort<512, int64_t>` needs ~8.4 MB of the caller's stack). `L3` is the size of
 one L3 instance (`l3Bytes()`, from cpuinfo): `L3/4` is 8 MB on a Zen3/Zen4 CCD.
 
 ## Where the rule comes from
