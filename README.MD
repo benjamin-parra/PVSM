@@ -145,7 +145,7 @@ carries the `include/` path for consumers.
 `PVSM::sort(p, n)` (auto-fit) picks the bucket count `B` from `N`, the thread
 count and the L3 topology (cpuinfo):
 
-- **1 thread:** no merge at all — base sort + one copy (9–21% faster than the
+- **1 thread:** no merge at all — base sort + one copy (10–27% faster than the
   best `B`-way merge on one thread).
 - **Balance:** at least the smallest power of two `≥ max(4, threads)` that splits
   evenly enough over the threads (6 threads → 16, 12 → 32). `B = 8` on 6 threads

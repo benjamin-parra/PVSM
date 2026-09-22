@@ -2541,14 +2541,14 @@ namespace PVSM { namespace internal {
     // kernel itself has NO hard run-count limit, but sort<B> keeps a B x B run table
     // on the calling thread's stack: sort<512, int64_t> needs ~8.4 MB, more than the
     // default 8 MB main-thread stack (it segfaults), sort<256, int64_t> ~2.1 MB. In the
-    // full B sweep 512 was never the best B (10-11% behind 256 where it was reachable),
+    // full B sweep 512 was never the best B (7% to 2x slower than 256),
     // so the auto path stops at 256. Explicit sort<512> still needs a larger stack.
     inline constexpr size_t MAX_AUTO_BUCKETS = 256;
 
     // Bucket count for the auto entry (B is parallelism; oversplitting only pays when it
     // keeps the per-thread block sort cache-resident). Measured on a 2-ch 6c/12t Zen3, a
     // 32-core 8-ch Zen3 and a 64-core 12-ch Zen4 (tools/oracle.cpp, full B sweeps):
-    //   * 1 thread: 1 — no merge (base sort + copy was 9-21% faster than any B >= 2).
+    //   * 1 thread: 1 — no merge (base sort + copy was 10-27% faster than any B >= 2).
     //   * Balance: the block sort is a static schedule of B blocks over T threads, so B
     //     is the smallest power of two >= max(4, T) whose rounds are within 1/8 of even
     //     (T=6 -> 16, T=12 -> 32; B = 8 blocks on 6 threads cost 29-62%).
