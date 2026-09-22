@@ -16,31 +16,42 @@ PVSM::sort(in, out, n);       // auto: B chosen for you
 
 ## The intuition first
 
-Each bucket's work -- one block sort plus that bucket's merge -- has a working set.
-If that working set fits a thread's share of cache, the block sort stays
-**cache-resident** and you avoid round-trips to RAM. So the auto rule sizes a block
-to a thread's slice of L3, and uses at least as many buckets as there are threads:
+`B` is parallelism, not speed: with `T` threads, `B = T` already gives every thread one
+block to sort and one bucket to merge. Cutting finer (`B > T`) buys no extra
+parallelism -- it only makes each block smaller. That pays in exactly one situation:
+when the `T` threads together saturate DRAM, so the block sort is bandwidth-bound, and
+smaller blocks keep it cache-resident. Only a bandwidth-rich machine (many memory
+channels) gets there with headroom to spare; on a 2-channel desktop the merge hits the
+same wall anyway. And with one thread there is nothing to parallelize: any merge is
+pure extra work.
 
-$$ B = \min\!\Big(\ \max\big(T,\ \lceil n \cdot \text{sizeof}(T) / \text{budget} \rceil\big),\ \text{MAX\_AUTO\_BUCKETS}\ \Big) $$
+So the auto rule is (`T` = `omp_get_max_threads()`, `s` = `sizeof(T)`):
 
-with `T` = thread count and `MAX_AUTO_BUCKETS = 512`. The only free part is `budget`
-(bytes per block), and that depends on something the CPU will not tell you: memory
-channels.
+| case | B |
+|---|---|
+| `T == 1` | **1** -- no merge: base sort (VQSort) in place + one copy to `out` |
+| `memChannels() <= 2` (default) | `T` |
+| `memChannels() > 2` | $\max\big(T,\ \lceil n \cdot s / (\text{L3}/4) \rceil\big)$ |
 
-## Why memory channels matter
+rounded up to a power of two, capped at `MAX_AUTO_BUCKETS = 512`. `L3` is the size of
+one L3 instance (`l3Bytes()`, from cpuinfo): `L3/4` is 8 MB on a Zen3/Zen4 CCD.
 
-`budget = l3Total / share`, where `share` is how many threads effectively compete for
-L3. It is driven by the channel count:
+## Where the rule comes from
 
-$$ \text{rich} = \text{clamp}\!\left(\frac{\text{channels} - 2}{6},\ 0,\ 1\right), \qquad \text{share} = \max(1,\ \text{round}(T \cdot \text{rich})) $$
+A full sweep (`tools/oracle.cpp`, sort-only, best-of-5) over `T` in {1, T/4, T/2, T},
+`n` in {2^24, 2^26, 2^28}, int32/int64 and `B` in {T/2 .. 8T} on a 32-core / 8-channel
+Zen3 (logen) and a 64-core / 12-channel Zen4 (patagon). Findings
+(`tools/probe_results/A-REPORT.md`):
 
-- **Few channels** (e.g. a 2-channel laptop): `rich = 0`, `share = 1`, so `budget`
-  is the whole L3 and blocks stay large -> `B` is about `T`. With little bandwidth to
-  spare, splitting smaller would just hit the memory wall.
-- **Many channels** (e.g. an 8-channel Zen3): `rich -> 1`, each thread gets its own
-  `l3Total / T`, so blocks shrink and `B` grows past `T` (2x-4x). With bandwidth to
-  spare, the smaller, cache-resident blocks make the block sort scale -- measured
-  **~10-20% faster** at large `n` ($2^{27}$ to $2^{28}$).
+- **1 thread:** VQSort in place + one copy is 9-21% faster than the best `B`-way merge.
+- **2^24:** `B = T` is optimal at every `T`.
+- **2^26-2^28 on the rich machines:** the optimum is the `B` that makes a block
+  ~8 MB (2x a core's share of its 32 MB L3), never below `T`. `B = T` there loses up
+  to 20-28%.
+- The rule's worst loss against the per-point best `B` is 4.0% (logen) and 0.6%
+  (patagon); the previous `l3Total / share` rule lost up to 31% / 20%.
+
+## Memory channels
 
 `cpuinfo` cannot read the channel count (it is not in CPUID), so it is a **manual
 knob**, defaulting to 2:
@@ -51,14 +62,15 @@ knob**, defaulting to 2:
 cmake -S . -B build -DPVSM_MEM_CHANNELS=8
 ```
 
-At the default 2 (and on any single-L3 part) the auto path is identical to the old
-"block ~= L3" policy -- no regression on a laptop.
+The rule only asks "more than 2?". Only 2, 8 and 12 channels have been measured;
+3-7 channels are treated as rich without evidence either way.
 
 ## Practical guidance
 
 - **Just sorting?** Use auto (`PVSM::sort(in, out, n)`) and move on.
 - **Multi-channel server?** Set `PVSM_MEM_CHANNELS` to your real channel count so auto
-  can widen `B`, or pass `B` explicitly (2x-4x your thread count).
+  can widen `B` at large `n`, or pass `B` explicitly (`n * sizeof(T) / 8 MB`, at least
+  your thread count).
 - **Reproducible benchmarks?** Pass `B` explicitly so the choice does not move with
   `omp_get_max_threads()`.
 

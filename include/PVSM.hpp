@@ -40,7 +40,7 @@ namespace PVSM { namespace internal {
     // parallelism; it only pays where it keeps the block sort cache-resident while the
     // threads saturate DRAM, which only a bandwidth-rich machine can exploit. So:
     //   * 1 thread: 1 — no merge at all (base sort + copy); any B-way merge only adds
-    //     work (VQSort alone was 15-25% faster than the best B at 1 thread).
+    //     work (base sort + copy was 9-21% faster than the best B at 1 thread).
     //   * Bandwidth-POOR (memChannels() <= 2, the default): B = threads.
     //   * Bandwidth-RICH (memChannels() > 2): blocks of ~L3/4 (8 MB on a 32 MB-CCD
     //     Zen3/Zen4), never fewer buckets than threads: max(T, n*sizeof(T) / (L3/4)).

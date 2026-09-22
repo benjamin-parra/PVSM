@@ -143,27 +143,27 @@ carries the `include/` path for consumers.
 ## Bucket count and memory channels
 
 `PVSM::sort(p, n)` (auto-fit) picks the bucket count `B` from `N`, the thread
-count, and L3 — each block (and its merge working set) should fit a thread's
-share of L3.
+count, L3 and the memory-channel knob:
 
-On machines with **several memory channels** it pays to use **more buckets than
-threads (2×–4×)**: with spare bandwidth, smaller blocks stay cache-resident and
-the block sort scales — measured **~10–20% faster** at large `N` (2²⁷–2²⁸) on a
-32-core / 8-channel Zen3. On **2 channels** (a typical laptop) that win is masked
-by the bandwidth wall and the optimum is flat at `B ≈ threads`.
+- **1 thread:** no merge at all — base sort + one copy (9–21% faster than the
+  best `B`-way merge on one thread).
+- **2 channels (default):** `B = threads`. Oversplitting buys no parallelism, and
+  with little bandwidth its cache benefit is masked by the memory wall.
+- **More than 2 channels:** blocks of ~L3/4 (8 MB on a Zen3/Zen4 CCD), never fewer
+  buckets than threads (`B = threads` measured up to 20–28% slower at
+  2²⁶–2²⁸ on a 32-core / 8-channel Zen3 and a 64-core / 12-channel Zen4).
 
 Two ways to use it:
 
-1. **Explicit** — pass the `B` you want (e.g. 2×–4× threads on a multi-channel box):
+1. **Explicit** — pass the `B` you want:
    ```cpp
    PVSM::sort<64>(in, out, n);     // 64 buckets
    ```
 2. **Auto-fit, channel-aware** — `cpuinfo` cannot read the channel count (it is
    not in CPUID), so it is a manual knob: `memChannels()` in
    [`include/pvsm/Hardware.hpp`](include/pvsm/Hardware.hpp) (default `2`), or at
-   configure time with `-DPVSM_MEM_CHANNELS=N`. Then the auto path widens blocks by
-   itself. At the default `2` (or any single-L3 part) the behaviour is identical
-   to `B ≈ threads`, no regression.
+   configure time with `-DPVSM_MEM_CHANNELS=N`. Details and the sweep behind the
+   rule: [docs/05-choosing-B.md](docs/05-choosing-B.md).
 
 ## Correctness & benchmark
 

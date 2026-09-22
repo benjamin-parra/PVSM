@@ -2232,14 +2232,13 @@ namespace PVSM { namespace internal {
     // Memory channels populated on this machine. cpuinfo CANNOT read this (it is
     // not in CPUID), so it is a MANUAL knob — set it for your box (Linux: `lscpu`,
     // or `sudo dmidecode -t memory`, or just count the DIMM slots in use). It
-    // tunes PVSM's auto bucket count: more channels = more memory bandwidth =
-    // blocks worth shrinking below L3 so the block sort stays cache-resident, so
-    // the auto path uses MORE buckets than threads (~2-4x) at large N — measured
-    // ~10-20% faster at 2^27-2^28 on a 32-core / 8-channel Zen3. Default 2
-    // (typical laptop/desktop; conservative — the auto path then behaves exactly
-    // as before, B ~ threads). On a bandwidth-rich server (8+ channels) set it to
-    // the real count for the full per-thread-L3 block sizing. Override at build
-    // time with -DPVSM_MEM_CHANNELS=N, or edit the default here.
+    // tunes PVSM's auto bucket count: above 2 channels the auto path sizes blocks
+    // to ~L3/4 so the block sort stays cache-resident while the threads saturate
+    // DRAM, which means MORE buckets than threads at large N (B = threads measured up
+    // to 20-28% slower at 2^26-2^28 on a 32-core/8-ch Zen3 and a 64-core/12-ch Zen4).
+    // At the default 2 (typical laptop/desktop) the auto path uses B = threads.
+    // On a bandwidth-rich server set it to the real count. Override at build time
+    // with -DPVSM_MEM_CHANNELS=N, or edit the default here.
     // See README "Conteo de buckets y canales de memoria".
     #ifndef PVSM_MEM_CHANNELS
     #define PVSM_MEM_CHANNELS 2
@@ -2538,7 +2537,7 @@ namespace PVSM { namespace internal {
     // parallelism; it only pays where it keeps the block sort cache-resident while the
     // threads saturate DRAM, which only a bandwidth-rich machine can exploit. So:
     //   * 1 thread: 1 — no merge at all (base sort + copy); any B-way merge only adds
-    //     work (VQSort alone was 15-25% faster than the best B at 1 thread).
+    //     work (base sort + copy was 9-21% faster than the best B at 1 thread).
     //   * Bandwidth-POOR (memChannels() <= 2, the default): B = threads.
     //   * Bandwidth-RICH (memChannels() > 2): blocks of ~L3/4 (8 MB on a 32 MB-CCD
     //     Zen3/Zen4), never fewer buckets than threads: max(T, n*sizeof(T) / (L3/4)).
