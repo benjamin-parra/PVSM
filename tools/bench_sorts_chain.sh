@@ -21,9 +21,10 @@ say() { echo "[$(date -Is)] $* | loadavg $(cut -d' ' -f1-3 /proc/loadavg)"; }
 
 say "waiting for v1 bench pid $V1PID"
 while [ "$V1PID" != 0 ] && kill -0 "$V1PID" 2>/dev/null; do sleep 60; done
-while pgrep -f "bench_sorts.py" >/dev/null; do sleep 60; done
+# anchored on the python executable: agent command lines may contain these names too
+while pgrep -f "^[^ ]*python[^ ]* [^ ]*bench_sorts\.py" >/dev/null; do sleep 60; done
 t0=$(date +%s)   # GPU benches of another agent: wait for them to go idle (max 1 h)
-while pgrep -f "bench_gpu" >/dev/null && [ $(( $(date +%s) - t0 )) -lt 3600 ]; do sleep 30; done
+while pgrep -f "^[^ ]*python[^ ]* [^ ]*bench_gpu" >/dev/null && [ $(( $(date +%s) - t0 )) -lt 3600 ]; do sleep 30; done
 
 export OMP_PROC_BIND=close OMP_PLACES=cores OMP_WAIT_POLICY=passive
 ulimit -s unlimited
