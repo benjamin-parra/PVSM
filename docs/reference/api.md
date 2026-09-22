@@ -52,6 +52,8 @@ bool more = bool(s);            // true while not drained (== !s.done())
 ```
 
 - `merge(runs, out)`: `out` must hold `totalItems(runs)`; any alignment.
+- Runs may live anywhere in memory (separate buffers, any order, any alignment) but must
+  be pairwise disjoint or identical; partially overlapping runs are unsupported.
 - Concatenating every `StreamW` chunk equals `merge(runs)`.
 
 ## Configure
