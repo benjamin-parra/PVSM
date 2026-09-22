@@ -2229,17 +2229,28 @@ namespace PVSM { namespace internal {
         return bytes;
     }
 
+    // Logical processors sharing one L3 instance (the largest). With T threads bound
+    // close, min(T, l3Sharers()) of them share an L3: the auto bucket count sizes
+    // blocks to that per-thread share.
+    inline std::size_t l3Sharers() {
+        static const std::size_t count = [] {
+            [[maybe_unused]] const bool ok = cpuinfo_initialize();
+            assert(ok && cpuinfo_get_l3_caches_count() > 0 && "cpuinfo: no L3 cache");
+            std::size_t best = 0, procs = 1;
+            for (std::uint32_t i = 0, n = cpuinfo_get_l3_caches_count(); i < n; ++i) {
+                const auto* c = cpuinfo_get_l3_cache(i);
+                if (c->size > best) { best = c->size; procs = c->processor_count; }
+            }
+            return std::max<std::size_t>(1, procs);
+        }();
+        return count;
+    }
+
     // Memory channels populated on this machine. cpuinfo CANNOT read this (it is
-    // not in CPUID), so it is a MANUAL knob — set it for your box (Linux: `lscpu`,
-    // or `sudo dmidecode -t memory`, or just count the DIMM slots in use). It
-    // tunes PVSM's auto bucket count: above 2 channels the auto path sizes blocks
-    // to ~L3/4 so the block sort stays cache-resident while the threads saturate
-    // DRAM, which means MORE buckets than threads at large N (B = threads measured up
-    // to 20-28% slower at 2^26-2^28 on a 32-core/8-ch Zen3 and a 64-core/12-ch Zen4).
-    // At the default 2 (typical laptop/desktop) the auto path uses B = threads.
-    // On a bandwidth-rich server set it to the real count. Override at build time
-    // with -DPVSM_MEM_CHANNELS=N, or edit the default here.
-    // See README "Conteo de buckets y canales de memoria".
+    // not in CPUID), so it is a MANUAL knob. The auto bucket count no longer uses it
+    // (the per-thread L3 share predicted the best B on 2-, 8- and 12-channel machines
+    // without it; see docs/05-choosing-B.md); kept for API/build compatibility.
+    // Override at build time with -DPVSM_MEM_CHANNELS=N.
     #ifndef PVSM_MEM_CHANNELS
     #define PVSM_MEM_CHANNELS 2
     #endif
@@ -2534,27 +2545,32 @@ namespace PVSM { namespace internal {
     // so the auto path stops at 256. Explicit sort<512> still needs a larger stack.
     inline constexpr size_t MAX_AUTO_BUCKETS = 256;
 
-    // Bucket count for the auto entry. Oversplitting (B > threads) buys no
-    // parallelism; it only pays where it keeps the block sort cache-resident while the
-    // threads saturate DRAM, which only a bandwidth-rich machine can exploit. So:
-    //   * 1 thread: 1 — no merge at all (base sort + copy); any B-way merge only adds
-    //     work (base sort + copy was 9-21% faster than the best B at 1 thread).
-    //   * Bandwidth-POOR (memChannels() <= 2, the default): B = threads.
-    //   * Bandwidth-RICH (memChannels() > 2): blocks of ~L3/4 (8 MB on a 32 MB-CCD
-    //     Zen3/Zen4), never fewer buckets than threads: max(T, n*sizeof(T) / (L3/4)).
-    // Capped at MAX_AUTO_BUCKETS. Fitted to a full B sweep (tools/oracle.cpp) on a
-    // 32-core/8-ch Zen3 and a 64-core/12-ch Zen4 (worst loss vs the per-point best B:
-    // 4% / 0.6%); see tools/probe_results/A-REPORT.md and docs/05-choosing-B.md.
+    // Bucket count for the auto entry (B is parallelism; oversplitting only pays when it
+    // keeps the per-thread block sort cache-resident). Measured on a 2-ch 6c/12t Zen3, a
+    // 32-core 8-ch Zen3 and a 64-core 12-ch Zen4 (tools/oracle.cpp, full B sweeps):
+    //   * 1 thread: 1 — no merge (base sort + copy was 9-21% faster than any B >= 2).
+    //   * Balance: the block sort is a static schedule of B blocks over T threads, so B
+    //     is the smallest power of two >= max(4, T) whose rounds are within 1/8 of even
+    //     (T=6 -> 16, T=12 -> 32; B = 8 blocks on 6 threads cost 25-60%).
+    //   * T > 2: blocks of ~2x a thread's share of its L3 — share = L3 / (threads on
+    //     that L3), threads = min(T, logical processors per L3) — never fewer buckets
+    //     than the balance term. Two threads do not saturate memory: bigger blocks win.
+    // Worst loss vs the per-point best B: 8.4% / 4.8% / 1.5% on the three machines. No
+    // memory-channel input: the per-thread L3 share already captures it.
     template <typename T>
     inline size_t autoBucketCount(size_t size) {
         const size_t threads = static_cast<size_t>(omp_get_max_threads());
         if (threads <= 1) return 1;
-        if (memChannels() <= 2) return min(threads, MAX_AUTO_BUCKETS);
 
-        const size_t nbytes = size * sizeof(T);
-        const size_t budget = max<size_t>(l3Bytes() / 4, sizeof(T));  // bytes/block
-        return min(max<size_t>(threads, (nbytes + budget - 1) / budget),
-                   MAX_AUTO_BUCKETS);
+        size_t buckets = bit_ceil(max<size_t>(4, threads));
+        while ((buckets + threads - 1) / threads * threads * 8 > buckets * 9) buckets *= 2;
+
+        if (threads > 2) {
+            const size_t onL3   = min(threads, l3Sharers());
+            const size_t budget = max<size_t>(2 * l3Bytes() / onL3, sizeof(T));  // bytes/block
+            buckets = max(buckets, (size * sizeof(T) + budget - 1) / budget);
+        }
+        return min(buckets, MAX_AUTO_BUCKETS);
     }
 
 } }  // namespace PVSM::internal

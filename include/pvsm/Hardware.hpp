@@ -40,17 +40,28 @@ namespace PVSM { namespace internal {
         return bytes;
     }
 
+    // Logical processors sharing one L3 instance (the largest). With T threads bound
+    // close, min(T, l3Sharers()) of them share an L3: the auto bucket count sizes
+    // blocks to that per-thread share.
+    inline std::size_t l3Sharers() {
+        static const std::size_t count = [] {
+            [[maybe_unused]] const bool ok = cpuinfo_initialize();
+            assert(ok && cpuinfo_get_l3_caches_count() > 0 && "cpuinfo: no L3 cache");
+            std::size_t best = 0, procs = 1;
+            for (std::uint32_t i = 0, n = cpuinfo_get_l3_caches_count(); i < n; ++i) {
+                const auto* c = cpuinfo_get_l3_cache(i);
+                if (c->size > best) { best = c->size; procs = c->processor_count; }
+            }
+            return std::max<std::size_t>(1, procs);
+        }();
+        return count;
+    }
+
     // Memory channels populated on this machine. cpuinfo CANNOT read this (it is
-    // not in CPUID), so it is a MANUAL knob — set it for your box (Linux: `lscpu`,
-    // or `sudo dmidecode -t memory`, or just count the DIMM slots in use). It
-    // tunes PVSM's auto bucket count: above 2 channels the auto path sizes blocks
-    // to ~L3/4 so the block sort stays cache-resident while the threads saturate
-    // DRAM, which means MORE buckets than threads at large N (B = threads measured up
-    // to 20-28% slower at 2^26-2^28 on a 32-core/8-ch Zen3 and a 64-core/12-ch Zen4).
-    // At the default 2 (typical laptop/desktop) the auto path uses B = threads.
-    // On a bandwidth-rich server set it to the real count. Override at build time
-    // with -DPVSM_MEM_CHANNELS=N, or edit the default here.
-    // See README "Conteo de buckets y canales de memoria".
+    // not in CPUID), so it is a MANUAL knob. The auto bucket count no longer uses it
+    // (the per-thread L3 share predicted the best B on 2-, 8- and 12-channel machines
+    // without it; see docs/05-choosing-B.md); kept for API/build compatibility.
+    // Override at build time with -DPVSM_MEM_CHANNELS=N.
     #ifndef PVSM_MEM_CHANNELS
     #define PVSM_MEM_CHANNELS 2
     #endif

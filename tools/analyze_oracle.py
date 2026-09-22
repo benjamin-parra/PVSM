@@ -13,9 +13,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RES = os.path.join(HERE, "probe_results")
 # machine facts the rules may use (channels = populated DRAM channels; l3tot/l3 from cpuinfo)
 MACH = {
-    "local":   dict(ch=2,  l3tot=32 << 20,  l3=32 << 20, cores=6),
-    "logen":   dict(ch=8,  l3tot=128 << 20, l3=32 << 20, cores=32),
-    "patagon": dict(ch=12, l3tot=512 << 20, l3=32 << 20, cores=128),
+    # sharers = logical processors per L3 instance (cpuinfo l3->processor_count)
+    "local":   dict(ch=2,  l3tot=32 << 20,  l3=32 << 20, cores=6,   sharers=12),
+    "logen":   dict(ch=8,  l3tot=128 << 20, l3=32 << 20, cores=32,  sharers=8),
+    "patagon": dict(ch=12, l3tot=512 << 20, l3=32 << 20, cores=128, sharers=8),
 }
 SIZE = {"int32": 4, "int64": 8}
 
@@ -70,6 +71,32 @@ def rules():
             lambda blk: lambda h, s, n, T: p2(max(T, n * s / (blk << 20))) if MACH[h]["ch"] > 2 and T > 1 else p2(T))(blk)
         R[f"B=max(T, n*s/{blk}MB) if T>=ch, else T"] = (
             lambda blk: lambda h, s, n, T: p2(max(T, n * s / (blk << 20))) if T >= MACH[h]["ch"] and MACH[h]["ch"] > 2 else p2(T))(blk)
+    # balance(T): smallest power of two B >= T whose static schedule of B blocks over T
+    # threads has at most 1/8 round imbalance (ceil(B/T) * T / B <= 9/8); = T for pow2 T.
+    def bal(T, eps=0.125):
+        B = p2(T)
+        while -(-B // T) * T / B > 1 + eps:
+            B *= 2
+        return B
+    blkf = lambda h, s, n: n * s / (MACH[h]["l3"] / 4)
+    R["T=1 -> 1; bal(T)"] = lambda h, s, n, T: 1 if T == 1 else bal(T)
+    R["T=1 -> 1; max(bal(T), n*s/(L3/4))"] = lambda h, s, n, T: 1 if T == 1 else min(256, max(bal(T), p2(blkf(h, s, n))))
+    R["T=1 -> 1; ch>2: max(bal, n*s/(L3/4)); else bal"] = (
+        lambda h, s, n, T: 1 if T == 1 else (min(256, max(bal(T), p2(blkf(h, s, n)))) if MACH[h]["ch"] > 2 else bal(T)))
+    for k in (2, 4):
+        R[f"T=1 -> 1; T>={k}: max(bal, n*s/(L3/4)); else bal"] = (
+            lambda k: lambda h, s, n, T: 1 if T == 1 else (min(256, max(bal(T), p2(blkf(h, s, n)))) if T >= k else bal(T)))(k)
+        R[f"T=1 -> 1; max(bal, min({k * 4}T, n*s/(L3/4)))"] = (
+            lambda k: lambda h, s, n, T: 1 if T == 1 else min(256, max(bal(T), p2(min(4 * k * T, blkf(h, s, n))))))(k)
+    # per-thread L3 share: threads of this run that share one L3 instance (close binding)
+    share = lambda h, T: MACH[h]["l3"] / min(T, MACH[h]["sharers"])
+    for c in (1, 2, 4):
+        R[f"T=1 -> 1; max(bal, n*s/({c}*L3/min(T,sharers)))"] = (
+            lambda c: lambda h, s, n, T: 1 if T == 1 else min(256, max(bal(T), p2(n * s / (c * share(h, T))))))(c)
+    for g in (3, 4):
+        R[f"T=1 -> 1; max(4, bal, [T>={g}] n*s/(2*L3/min(T,sharers)))"] = (
+            lambda g: lambda h, s, n, T: 1 if T == 1 else
+            min(256, max(4, bal(T), p2(n * s / (2 * share(h, T))) if T >= g else 0)))(g)
     # T == 1 -> B = 1 (base sort + memcpy, no merge), otherwise the rule
     R["B=T; T=1 -> 1"] = lambda h, s, n, T: 1 if T == 1 else p2(T)
     for blk in ("L3/4",):
@@ -99,7 +126,7 @@ def shipped_section(t, auto, w):
     w("worst: " + ", ".join(f"{h} {100 * v:+.1f}%" for h, v in worst.items()) + "\n")
 
 
-CHOSEN = "T=1 -> 1; ch>2 -> max(T, n*s/(L3/4)); else T"
+CHOSEN = "T=1 -> 1; max(4, bal, [T>=3] n*s/(2*L3/min(T,sharers)))"
 
 
 def profile_section(t, w, detail):
