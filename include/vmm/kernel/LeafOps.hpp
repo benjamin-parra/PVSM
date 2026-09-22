@@ -91,6 +91,24 @@ HWY_INLINE void routeHeads(T*& loadFrom, T*& opposite) {
     opposite = reinterpret_cast<T*>(b ^ delta);
 }
 
+// Sided routing (leaf pairs, N1): routeHeads, and the two run ends follow
+// their cursors under the SAME swap mask, so `loadEnd`/`oppEnd` stay the ends
+// of the runs `loadFrom`/`opposite` walk. `endDiff` = blockEndA ^ blockEndB,
+// hoisted by the caller.
+template <class T>
+HWY_INLINE void routeHeadsSided(T*& loadFrom, T*& opposite,
+                                T*& loadEnd, T*& oppEnd, uintptr_t endDiff) {
+    const uintptr_t a  = reinterpret_cast<uintptr_t>(loadFrom);
+    const uintptr_t b  = reinterpret_cast<uintptr_t>(opposite);
+    const uintptr_t sw = uintptr_t(0) - uintptr_t(*opposite <= *loadFrom);
+    const uintptr_t delta    = (a ^ b) & sw;
+    const uintptr_t endDelta = endDiff & sw;
+    loadFrom = reinterpret_cast<T*>(a ^ delta);
+    opposite = reinterpret_cast<T*>(b ^ delta);
+    loadEnd  = reinterpret_cast<T*>(reinterpret_cast<uintptr_t>(loadEnd) ^ endDelta);
+    oppEnd   = reinterpret_cast<T*>(reinterpret_cast<uintptr_t>(oppEnd)  ^ endDelta);
+}
+
 // Compile-time root-routing selector: branchless by default; branchy ONLY for
 // the odd 8-way subtree root, where the branch measurably wins (see
 // OddWay8Branchy.hpp). The default arm is byte-identical to a direct

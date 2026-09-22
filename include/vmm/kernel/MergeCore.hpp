@@ -31,7 +31,15 @@ namespace kernel {
 // into LOCALS here so the hot loop keeps them ZMM-resident past the may_alias
 // output stores (lambdas take them by ref param, never capture), and the
 // channel is written back once on pause.
-template <class D, BlockLoader<D> LoadFn, BlockLoader<D> DrainLoadFn,
+//
+// `sided` (leaf pairs): the two inputs are raw runs anywhere in the caller's
+// memory, so one run's end may coincide with a cursor of the OTHER run (e.g. B
+// just below A: B's rounded end == A.begin, N1). The kernel then tracks each
+// cursor's OWN end in locals (loadEnd/oppEnd, swapped with the cursors by
+// routeHeadsSided; the side persists as m.loadFromIsB) and compares only those.
+// Unsided (internal): the inputs are pool buffers separated by pads, never
+// coincident — each cursor is compared against both ends.
+template <class D, bool sided, BlockLoader<D> LoadFn, BlockLoader<D> DrainLoadFn,
           DrainPolicyFor<D> DrainPolicyFn>
 HWY_INLINE hn::TFromD<D>* mergeCore(
     D d, Merger<D>& m,
@@ -53,15 +61,28 @@ HWY_INLINE hn::TFromD<D>* mergeCore(
     T* loadFrom = m.loadFrom;
     T* opposite = m.opposite;
 
+    // Sided: each cursor's own end, resolved once per activation (branchless).
+    [[maybe_unused]] const uintptr_t endDiff =
+        reinterpret_cast<uintptr_t>(blockEndA) ^ reinterpret_cast<uintptr_t>(blockEndB);
+    [[maybe_unused]] T* loadEnd = blockEndA;
+    [[maybe_unused]] T* oppEnd  = blockEndB;
+    if constexpr (sided) {
+        const uintptr_t flip = endDiff & (uintptr_t(0) - uintptr_t(m.loadFromIsB));
+        loadEnd = reinterpret_cast<T*>(reinterpret_cast<uintptr_t>(blockEndA) ^ flip);
+        oppEnd  = reinterpret_cast<T*>(reinterpret_cast<uintptr_t>(blockEndB) ^ flip);
+    }
+
     // Rotated carry-only steady loop, under the ROUTED-CURSOR INVARIANT
     // (Types.hpp, Merger): every seam into this loop leaves the heads routed,
     // so the load address is ready the moment an activation resumes — no
     // route chain on the resume path. Routing swaps the cursors between
-    // runs, so EITHER cursor may sit on EITHER end — all four cursor/end
-    // pairs guard the loop.
+    // runs: unsided, EITHER cursor may sit on EITHER end — all four
+    // cursor/end pairs guard the loop; sided, each against its own end.
     const bool roomToEmit = (out != outEnd);
-    const bool headsLive  = loadFrom != blockEndA && loadFrom != blockEndB
-                         && opposite != blockEndA && opposite != blockEndB;
+    bool headsLive;
+    if constexpr (sided) headsLive = loadFrom != loadEnd && opposite != oppEnd;
+    else headsLive = loadFrom != blockEndA && loadFrom != blockEndB
+                  && opposite != blockEndA && opposite != blockEndB;
     if (roomToEmit && headsLive) {
         do {
             load(loadFrom, block);            // the routed head, primed last time
@@ -69,22 +90,34 @@ HWY_INLINE hn::TFromD<D>* mergeCore(
             RSwapAD(block, carry);            // block -> W smallest, carry -> W largest
             storeOut(d, block, out);
             out += W;
-            if (loadFrom == blockEndA || loadFrom == blockEndB
-                || opposite == blockEndA || opposite == blockEndB)
-                break;                        // a head reached an input's end -> tail
-            routeHeads(loadFrom, opposite);   // prime the NEXT load — seam 2 of 4
+            if constexpr (sided) {
+                if (loadFrom == loadEnd || opposite == oppEnd)
+                    break;                    // a head reached its own end -> tail
+                routeHeadsSided(loadFrom, opposite, loadEnd, oppEnd, endDiff);
+            } else {
+                if (loadFrom == blockEndA || loadFrom == blockEndB
+                    || opposite == blockEndA || opposite == blockEndB)
+                    break;                    // a head reached an input's end -> tail
+                routeHeads(loadFrom, opposite);   // prime the NEXT load — seam 2 of 4
+            }
         } while (out != outEnd);              // batch still has room
     }
 
     // Normalize "the drained side is loadFrom" before resolving the tail.
-    const bool drainedSideIsOpposite =
-        loadFrom != blockEndA && loadFrom != blockEndB
-        && (opposite == blockEndA || opposite == blockEndB);
-    if (drainedSideIsOpposite) std::swap(loadFrom, opposite);
+    bool drainedSideIsOpposite;
+    if constexpr (sided) drainedSideIsOpposite = loadFrom != loadEnd && opposite == oppEnd;
+    else drainedSideIsOpposite = loadFrom != blockEndA && loadFrom != blockEndB
+                              && (opposite == blockEndA || opposite == blockEndB);
+    if (drainedSideIsOpposite) {
+        std::swap(loadFrom, opposite);
+        if constexpr (sided) std::swap(loadEnd, oppEnd);
+    }
 
     const bool batchHasRoom = (out != outEnd);
     if (batchHasRoom) {
-        const DrainPlan<T> plan = drainPolicy(loadFrom);
+        DrainPlan<T> plan = drainPolicy(loadFrom);
+        // Sided: the live side's own end, known without a pointer compare.
+        if constexpr (sided) plan.oppositeEnd = oppEnd;
         if (plan.shouldDrain) {
             // No held block: nothing is in flight when a side drains — drain
             // the live side directly against the carry.
@@ -102,12 +135,16 @@ HWY_INLINE hn::TFromD<D>* mergeCore(
                     m.exhausted = true;
                     outEnd = out;
                 }
-                if (plan.normalizeSwap) std::swap(loadFrom, opposite);
+                if (plan.normalizeSwap) {
+                    std::swap(loadFrom, opposite);
+                    if constexpr (sided) std::swap(loadEnd, oppEnd);
+                }
             }
         }
     }
 
     m.pause(carry, loadFrom, opposite);
+    if constexpr (sided) m.loadFromIsB = (loadEnd != blockEndA);
     *outEndPtr = outEnd;
     return out;
 }
@@ -135,17 +172,18 @@ HWY_INLINE void mergeRunsToBatch(D d, Merger<D>& m,
     auto load = [&](T* block, hn::VFromD<D>& dst) {
         loadLeaf<mask>(d, block, blockEndA, realEndA, blockEndB, realEndB, dst);
     };
-    // Raw runs are terminal: always drain, always flush, never swap.
-    auto drainPolicy = [&](T* loadFrom) -> DrainPlan<T> {
+    // Raw runs are terminal: always drain, always flush, never swap. The drain
+    // bound is the live run's own end, which the sided kernel already holds.
+    auto drainPolicy = [&](T*) -> DrainPlan<T> {
         return DrainPlan<T>{
             .shouldDrain   = true,
-            .oppositeEnd   = (loadFrom == blockEndA) ? blockEndB : blockEndA,
+            .oppositeEnd   = nullptr,
             .flushCarry    = true,
             .normalizeSwap = false,
         };
     };
 
-    mergeCore(d, m, m.out, blockEndA, blockEndB, &m.outEnd, load, load, drainPolicy);
+    mergeCore<D, /*sided=*/true>(d, m, m.out, blockEndA, blockEndB, &m.outEnd, load, load, drainPolicy);
 }
 
 // Internal merge: two refillable child streams [ends/exhausts given by the
@@ -192,7 +230,7 @@ HWY_INLINE hn::TFromD<D>* mergeStreamsToBatch(
                              .normalizeSwap = false };
     };
 
-    return mergeCore(d, m, out, blockEndA, blockEndB, outEndPtr, load, load, drainPolicy);
+    return mergeCore<D, /*sided=*/false>(d, m, out, blockEndA, blockEndB, outEndPtr, load, load, drainPolicy);
 }
 
 // Root merge: the channel's two inputs -> m.out, which here is the OUTPUT CURSOR

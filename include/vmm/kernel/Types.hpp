@@ -89,6 +89,12 @@ struct InputStream {
 //   out / outEnd      — output begin / current fill end
 //   outCap            — capacity end (outEnd is reset to it before a refill)
 //   exhausted         — this channel finished (both inputs drained, carry flushed)
+//   loadFromIsB       — loadFrom currently holds input B's cursor (routing swaps
+//                       the cursors between inputs). Leaf pairs only: raw runs
+//                       sit anywhere in the caller's memory, so a cursor may equal
+//                       the OTHER run's end — the leaf kernel compares each cursor
+//                       with its own run's end only (N1). Lives in the tail
+//                       padding after `exhausted`: sizeof(Merger) is unchanged.
 // SVE/RVV vectors are sizeless: the ACLE forbids them as class members.
 // The carry is therefore held as a lane array on those targets; everywhere else
 // the alias is the plain vector (identical codegen), so keep CarrySlot as-is.
@@ -118,6 +124,7 @@ struct Merger {
     T* outEnd = nullptr;
     T* outCap = nullptr;
     bool exhausted = false;
+    bool loadFromIsB = false;
 
     // pause — the activation ends here: write the hot state back into the
     // channel (the mirror of the locals checkout at kernel entry). The root

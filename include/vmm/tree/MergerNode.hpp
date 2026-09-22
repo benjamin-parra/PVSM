@@ -74,11 +74,17 @@ struct MergerNode {
         // heads routed for the first fill. Guarded: a sub-W run's opposite
         // already sits ON its block end after the +W advance — routing it
         // would read past the run (user memory on in-place leaves), and an
-        // at-end cursor is exempt from the invariant anyway.
+        // at-end cursor is exempt from the invariant anyway. Unrouted yet,
+        // so loadFrom is a's cursor and opposite b's: each is checked against
+        // its OWN end (a raw run's begin may equal the other's end, N1), and
+        // the route records the side for the sided leaf kernel.
         HWY_INLINE void routeIfLive() {
-            const bool headsLive = m.loadFrom != a.blockEnd && m.loadFrom != b.blockEnd
-                                && m.opposite != a.blockEnd && m.opposite != b.blockEnd;
-            if (headsLive) kernel::routeHeads(m.loadFrom, m.opposite);
+            const bool headsLive = m.loadFrom != a.blockEnd && m.opposite != b.blockEnd;
+            if (headsLive) {
+                T* const aHead = m.loadFrom;
+                kernel::routeHeads(m.loadFrom, m.opposite);
+                m.loadFromIsB = (m.loadFrom != aHead);
+            }
         }
 
         // Refill the pair's L1 batch from ITS two streams — the single place
@@ -141,6 +147,7 @@ struct MergerNode {
         join.out = outputP;  join.outEnd = join.outCap = outputEndP;
 
         ab.exhausted = cd.exhausted = join.exhausted = false;
+        ab.loadFromIsB = cd.loadFromIsB = join.loadFromIsB = false;
     }
 
     // Set the four leaf inputs' real (unpadded) ends; masking fires iff any run
