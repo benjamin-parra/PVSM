@@ -262,7 +262,7 @@ def main():
     w("")
     w("### Per-point picks (B and its loss) for the main candidate rules\n")
     show = ["current @2ch (shipped default)", "current @real ch", "B=T",
-            "B=T; 2T if ch>2 and n*s > 8*L3tot", "B=max(T, n*s/8MB) if T>=ch, else T", CHOSEN]
+            "T=1 -> 1; ch>2 -> max(T, n*s/(L3/4)); else T", CHOSEN]
     w("| host | type | n | T | oracle B | " + " | ".join(show) + " |")
     w("|---|---|---|---|---|" + "---|" * len(show))
     for k in sorted(t):
