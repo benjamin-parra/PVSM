@@ -95,7 +95,7 @@ HWY_INLINE hn::TFromD<D>* mergeCore(
                 if (loadFrom == blockEndA || loadFrom == blockEndB
                     || opposite == blockEndA || opposite == blockEndB)
                     break;                    // a head reached an input's end -> tail
-                routeHeads(loadFrom, opposite);   // prime the NEXT load — seam 2 of 4
+                routeHeads(loadFrom, opposite);   // prime the NEXT load — seam 2 of 5
             }
         } while (out != outEnd);              // batch still has room
     }

@@ -79,10 +79,15 @@ struct InputStream {
 // THE ROUTED-CURSOR INVARIANT (the one contract every seam upholds): whenever
 // a steady loop can resume, loadFrom already points at the SMALLER head, so
 // the resumed activation loads first and routes later. Enforced at exactly
-// four seams: seedPairCarries (guarded — a sub-W run may sit on its end), the
-// steady loop's own bottom route, reseatPairHead, and refillInputs' trailing
-// route. A cursor sitting AT an input's end is exempt — the drain/refill
-// machinery owns it until a seam re-routes it.
+// five seams: seedPairCarries (guarded — a sub-W run may sit on its end), the
+// steady loop's own bottom route, reseatPairHead, refillInputs' trailing
+// route, and the dual tree's binary head, which rewinds loadFrom onto a
+// recycled half's fresh batch and re-routes (DualTree.hpp, BinaryHead::runTo).
+// A cursor sitting AT an input's end is exempt — the drain/refill machinery
+// owns it until a seam re-routes it. So is a merger's FIRST load while the
+// carry still holds only opposite's first block: every other item is >= all
+// of that block or >= all of the loaded block, so either head emits the W
+// global smallest (the dual-tree head relies on this and seeds unrouted).
 //
 //   loadFrom/opposite — input cursors under the routed-cursor invariant
 //   carry             — pending carry (DESCENDING under RSwapAD): the W

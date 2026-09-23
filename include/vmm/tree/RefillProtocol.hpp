@@ -37,7 +37,7 @@ HWY_INLINE void MergerNode<D>::PairView::seedCarry(D d, bool maskLeaf) {
     m.opposite += hn::Lanes(d);
 }
 
-// Routed-cursor invariant (Types.hpp, Merger), seam 1 of 4: leave the
+// Routed-cursor invariant (Types.hpp, Merger), seam 1 of 5: leave the
 // heads routed for the first fill. Guarded: a sub-W run's opposite
 // already sits ON its block end after the +W advance — routing it
 // would read past the run (user memory on in-place leaves), and an
@@ -75,7 +75,7 @@ HWY_INLINE void MergerNode<D>::PairView::refill(D d) {
 
 // A child input refilled and its batch moved: swing whichever head
 // sits on the pre-refill frontier onto the fresh batch, then re-route
-// (routed-cursor invariant, seam 3 of 4).
+// (routed-cursor invariant, seam 3 of 5).
 template <class D>
 HWY_INLINE void MergerNode<D>::PairView::reseatHead(T* oldEnd, T* fresh) {
     if      (m.loadFrom == oldEnd) m.loadFrom = fresh;
@@ -174,7 +174,7 @@ HWY_INLINE HWY_FLATTEN void MergerNode<D>::refillInputs(D d,
     };
     refillIfDrained(join.loadFrom);
     refillIfDrained(join.opposite);
-    kernel::routeHeadsRoot<branchyRoot>(join.loadFrom, join.opposite);   // routed-cursor invariant, seam 4 of 4
+    kernel::routeHeadsRoot<branchyRoot>(join.loadFrom, join.opposite);   // routed-cursor invariant, seam 4 of 5
 }
 
 // Produce one batch into the node's output buffer: drive the join merger

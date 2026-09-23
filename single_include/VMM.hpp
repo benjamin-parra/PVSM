@@ -341,10 +341,15 @@ struct InputStream {
 // THE ROUTED-CURSOR INVARIANT (the one contract every seam upholds): whenever
 // a steady loop can resume, loadFrom already points at the SMALLER head, so
 // the resumed activation loads first and routes later. Enforced at exactly
-// four seams: seedPairCarries (guarded — a sub-W run may sit on its end), the
-// steady loop's own bottom route, reseatPairHead, and refillInputs' trailing
-// route. A cursor sitting AT an input's end is exempt — the drain/refill
-// machinery owns it until a seam re-routes it.
+// five seams: seedPairCarries (guarded — a sub-W run may sit on its end), the
+// steady loop's own bottom route, reseatPairHead, refillInputs' trailing
+// route, and the dual tree's binary head, which rewinds loadFrom onto a
+// recycled half's fresh batch and re-routes (DualTree.hpp, BinaryHead::runTo).
+// A cursor sitting AT an input's end is exempt — the drain/refill machinery
+// owns it until a seam re-routes it. So is a merger's FIRST load while the
+// carry still holds only opposite's first block: every other item is >= all
+// of that block or >= all of the loaded block, so either head emits the W
+// global smallest (the dual-tree head relies on this and seeds unrouted).
 //
 //   loadFrom/opposite — input cursors under the routed-cursor invariant
 //   carry             — pending carry (DESCENDING under RSwapAD): the W
@@ -727,7 +732,7 @@ HWY_INLINE hn::TFromD<D>* mergeCore(
                 if (loadFrom == blockEndA || loadFrom == blockEndB
                     || opposite == blockEndA || opposite == blockEndB)
                     break;                    // a head reached an input's end -> tail
-                routeHeads(loadFrom, opposite);   // prime the NEXT load — seam 2 of 4
+                routeHeads(loadFrom, opposite);   // prime the NEXT load — seam 2 of 5
             }
         } while (out != outEnd);              // batch still has room
     }
@@ -1169,7 +1174,7 @@ HWY_INLINE void MergerNode<D>::PairView::seedCarry(D d, bool maskLeaf) {
     m.opposite += hn::Lanes(d);
 }
 
-// Routed-cursor invariant (Types.hpp, Merger), seam 1 of 4: leave the
+// Routed-cursor invariant (Types.hpp, Merger), seam 1 of 5: leave the
 // heads routed for the first fill. Guarded: a sub-W run's opposite
 // already sits ON its block end after the +W advance — routing it
 // would read past the run (user memory on in-place leaves), and an
@@ -1207,7 +1212,7 @@ HWY_INLINE void MergerNode<D>::PairView::refill(D d) {
 
 // A child input refilled and its batch moved: swing whichever head
 // sits on the pre-refill frontier onto the fresh batch, then re-route
-// (routed-cursor invariant, seam 3 of 4).
+// (routed-cursor invariant, seam 3 of 5).
 template <class D>
 HWY_INLINE void MergerNode<D>::PairView::reseatHead(T* oldEnd, T* fresh) {
     if      (m.loadFrom == oldEnd) m.loadFrom = fresh;
@@ -1306,7 +1311,7 @@ HWY_INLINE HWY_FLATTEN void MergerNode<D>::refillInputs(D d,
     };
     refillIfDrained(join.loadFrom);
     refillIfDrained(join.opposite);
-    kernel::routeHeadsRoot<branchyRoot>(join.loadFrom, join.opposite);   // routed-cursor invariant, seam 4 of 4
+    kernel::routeHeadsRoot<branchyRoot>(join.loadFrom, join.opposite);   // routed-cursor invariant, seam 4 of 5
 }
 
 // Produce one batch into the node's output buffer: drive the join merger
@@ -1495,8 +1500,13 @@ namespace hn = hwy::HWY_NAMESPACE;
 inline constexpr size_t poolAlign = HWY_ALIGNMENT;
 
 // std::vector allocator that (a) default-initializes — scalars stay
-// UNINITIALIZED, skipping the multi-MB zero-fill per merge; the pool is fully
-// written before it is read — and (b) returns poolAlign-aligned storage.
+// UNINITIALIZED, skipping the multi-MB zero-fill per merge — and (b) returns
+// poolAlign-aligned storage. Sound because no slot is READ before it is WRITTEN
+// (not because the whole pool is written up front): build() paints every guard
+// region (the root's pair buffers and their pads MIN; every deeper buffer and
+// pad and the sentinel block MAX), and an output region (the pool tail,
+// DualTree::outputOwned) is read only below the producer's output cursor, i.e.
+// only where the root has already stored.
 template <class U>
 struct DefaultInitAllocator {
     using value_type = U;
@@ -1764,11 +1774,15 @@ private:
         T* const sentinelBlock = poolBase + sentinelOfs;
 
         // ---- Guards: ROLE-based ----------------------------------------------
-        // MIN in the root's two pair buffers — the root is the only load-at-top
-        // merger; its guard must WIN the routing compare so the head pins at
-        // the boundary for a refill (control flow only, never loaded). MAX in
-        // every deeper buffer and the sentinel block — load-at-bottom drains DO
-        // load guard slots as data; MAX bubbles to the discarded tail.
+        // MIN in the root's two pair buffers — the root (load-at-top) routes
+        // right after advancing, so a head on a buffer's frontier reads that slot
+        // as a scalar: the pad or unwritten paint (MIN WINS the compare and pins
+        // the head for a refill) or an earlier fill's item (a lower bound on the
+        // pair's next item, so the route stays correct). Never loaded as data.
+        // MAX in every deeper buffer: likewise only a routing read at a drained
+        // end, not load-bearing (the batch kernel re-derives the drained side
+        // from its cursors). Only the sentinel block is loaded as data (empty
+        // and padding leaf slots): its MAX bubbles to the discarded tail.
         const T MIN = hwy::NegativeInfOrLowestValue<T>();
         const T MAX = hwy::PositiveInfOrHighestValue<T>();
         std::fill(poolBase, poolBase + pairRegion, MIN);
@@ -1776,7 +1790,9 @@ private:
 
         // ---- Output: the caller's buffer or the pool tail ---------------------
         outBuffer = hasExternal ? externalOut : poolBase + outputOfs;
-        // Guard the overshoot slack — SKIPPED when capping (the dest tail is
+        // Guard the overshoot slack (defensive: the slack only absorbs the root's
+        // straddling store; nothing reads a slack slot that store did not write)
+        // — SKIPPED when capping (the dest tail is
         // the next contiguous bucket; the capped root never overshoots it).
         if (!capTail)
             std::fill(outBuffer + total, outBuffer + total + outSlack, MAX);
@@ -1937,6 +1953,15 @@ public:
         side[0].recycle(d);
         side[1].recycle(d);
 
+        // The head is seeded UNROUTED: loadFrom = left's first block A0, the
+        // carry = right's first block B0. The first step is right whatever the
+        // heads compare: every other item is >= all of A0 or >= all of B0, so
+        // RSwapAD(A0, B0) emits exactly the W global smallest. mergeToStream
+        // routes right after that first load (load, advance, route); from then
+        // on the carry holds only items <= their own side's next head, the
+        // state every routed load relies on. `opposite` may land on the right
+        // half's frontier (a one-block batch): that slot is the MIN guard
+        // recycle() wrote, inside the half's 2W output slack.
         head.m.loadFrom = side[0].tree.output();
         head.m.opposite = side[1].tree.output();
         head.m.carry = kernel::loadCarry(d, head.m.opposite);
@@ -2031,13 +2056,24 @@ private:
                                 : nullptr;
                 if (!pinned) break;   // both halves exhausted and drained by the kernel tail
                 pinned->recycle(d);
+                // Seam 5 of the routed-cursor invariant (Types.hpp, Merger): the
+                // fresh batch's head must be compared with the other half's
+                // cursor before the next load. That cursor is mid-batch (real
+                // data) or ON the other half's frontier, whose MIN guard wins the
+                // compare and pins loadFrom there: exhausted -> the next kernel
+                // call drains this batch against the carry; live -> that call
+                // is empty and this loop recycles the other half. A frontier
+                // stays below total + W, so the guard read is in bounds.
                 m.loadFrom = pinned->tree.output();
                 kernel::routeHeads(m.loadFrom, m.opposite);
             }
         }
     };
     BinaryHead head;
-    std::vector<T, DefaultInitAllocator<T>> outputOwned;  // when no external dest
+    // When no external dest. Left unpainted (DefaultInitAllocator): pull() first
+    // drives the head to outputEnd(), then copies only [produced, total); the
+    // 2W slack past total only absorbs the head's straddling store.
+    std::vector<T, DefaultInitAllocator<T>> outputOwned;
     T*           outBuffer = nullptr;                // == externalOut or outputOwned.data()
 };
 

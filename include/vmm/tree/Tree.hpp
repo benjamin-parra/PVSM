@@ -24,8 +24,13 @@ namespace hn = hwy::HWY_NAMESPACE;
 inline constexpr size_t poolAlign = HWY_ALIGNMENT;
 
 // std::vector allocator that (a) default-initializes — scalars stay
-// UNINITIALIZED, skipping the multi-MB zero-fill per merge; the pool is fully
-// written before it is read — and (b) returns poolAlign-aligned storage.
+// UNINITIALIZED, skipping the multi-MB zero-fill per merge — and (b) returns
+// poolAlign-aligned storage. Sound because no slot is READ before it is WRITTEN
+// (not because the whole pool is written up front): build() paints every guard
+// region (the root's pair buffers and their pads MIN; every deeper buffer and
+// pad and the sentinel block MAX), and an output region (the pool tail,
+// DualTree::outputOwned) is read only below the producer's output cursor, i.e.
+// only where the root has already stored.
 template <class U>
 struct DefaultInitAllocator {
     using value_type = U;
@@ -293,11 +298,15 @@ private:
         T* const sentinelBlock = poolBase + sentinelOfs;
 
         // ---- Guards: ROLE-based ----------------------------------------------
-        // MIN in the root's two pair buffers — the root is the only load-at-top
-        // merger; its guard must WIN the routing compare so the head pins at
-        // the boundary for a refill (control flow only, never loaded). MAX in
-        // every deeper buffer and the sentinel block — load-at-bottom drains DO
-        // load guard slots as data; MAX bubbles to the discarded tail.
+        // MIN in the root's two pair buffers — the root (load-at-top) routes
+        // right after advancing, so a head on a buffer's frontier reads that slot
+        // as a scalar: the pad or unwritten paint (MIN WINS the compare and pins
+        // the head for a refill) or an earlier fill's item (a lower bound on the
+        // pair's next item, so the route stays correct). Never loaded as data.
+        // MAX in every deeper buffer: likewise only a routing read at a drained
+        // end, not load-bearing (the batch kernel re-derives the drained side
+        // from its cursors). Only the sentinel block is loaded as data (empty
+        // and padding leaf slots): its MAX bubbles to the discarded tail.
         const T MIN = hwy::NegativeInfOrLowestValue<T>();
         const T MAX = hwy::PositiveInfOrHighestValue<T>();
         std::fill(poolBase, poolBase + pairRegion, MIN);
@@ -305,7 +314,9 @@ private:
 
         // ---- Output: the caller's buffer or the pool tail ---------------------
         outBuffer = hasExternal ? externalOut : poolBase + outputOfs;
-        // Guard the overshoot slack — SKIPPED when capping (the dest tail is
+        // Guard the overshoot slack (defensive: the slack only absorbs the root's
+        // straddling store; nothing reads a slack slot that store did not write)
+        // — SKIPPED when capping (the dest tail is
         // the next contiguous bucket; the capped root never overshoots it).
         if (!capTail)
             std::fill(outBuffer + total, outBuffer + total + outSlack, MAX);
