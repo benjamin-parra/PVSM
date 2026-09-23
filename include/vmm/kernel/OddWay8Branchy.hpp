@@ -14,7 +14,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace kernel {
 namespace way8 {
@@ -35,7 +35,7 @@ HWY_INLINE void routeHeadsBranchy(T*& loadFrom, T*& opposite) {
 }  // namespace way8
 }  // namespace kernel
 
-}  // namespace vmm::internal
+}  // namespace vmm::detail
 
 }  // namespace HWY_NAMESPACE
 }  // namespace hwy

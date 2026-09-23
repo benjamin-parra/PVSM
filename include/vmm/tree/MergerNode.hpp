@@ -13,7 +13,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -417,7 +417,7 @@ struct MergerNode {
 
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy

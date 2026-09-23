@@ -13,7 +13,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -212,7 +212,7 @@ concept DrainPolicyFor = requires(F f, hn::TFromD<D>* loadFrom) {
 
 } // namespace kernel
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy

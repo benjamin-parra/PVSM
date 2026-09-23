@@ -37,7 +37,7 @@
 #include <sys/types.h>
 #endif
 
-namespace PVSM { namespace internal {
+namespace PVSM { namespace detail {
 
     // What the OS reports about the caches. 0 = not reported.
     struct CacheTopology {
@@ -229,4 +229,4 @@ namespace PVSM { namespace internal {
         return topology;
     }
 
-} }  // namespace PVSM::internal
+} }  // namespace PVSM::detail

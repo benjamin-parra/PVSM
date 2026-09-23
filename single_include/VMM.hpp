@@ -65,7 +65,7 @@
 // Exposes RSwap, RSwapAD, and BitonicMerge.
 
 HWY_BEFORE_NAMESPACE();
-namespace hwy { namespace HWY_NAMESPACE {
+namespace hwy { namespace HWY_NAMESPACE { namespace vmm::detail {
 
     namespace hn = hwy::HWY_NAMESPACE;
 
@@ -217,7 +217,7 @@ namespace hwy { namespace HWY_NAMESPACE {
     }
 
 
-}}  // namespace HWY_NAMESPACE, hwy
+}}}  // namespace vmm::detail, HWY_NAMESPACE, hwy
 HWY_AFTER_NAMESPACE();
 
 // ============================================================================
@@ -234,7 +234,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace kernel {
 namespace way8 {
@@ -255,7 +255,7 @@ HWY_INLINE void routeHeadsBranchy(T*& loadFrom, T*& opposite) {
 }  // namespace way8
 }  // namespace kernel
 
-}  // namespace vmm::internal
+}  // namespace vmm::detail
 
 }  // namespace HWY_NAMESPACE
 }  // namespace hwy
@@ -271,7 +271,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -397,7 +397,7 @@ struct Merger {
     }
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -416,7 +416,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -615,7 +615,7 @@ concept DrainPolicyFor = requires(F f, hn::TFromD<D>* loadFrom) {
 
 } // namespace kernel
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -637,7 +637,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -924,7 +924,7 @@ HWY_INLINE void mergeToStream(
 
 } // namespace kernel
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -947,7 +947,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -1351,7 +1351,7 @@ struct MergerNode {
 
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -1373,7 +1373,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -1761,7 +1761,7 @@ private:
     size_t total     = 0;
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -1785,7 +1785,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -1919,7 +1919,7 @@ private:
     T*           outBuffer = nullptr;                // == externalOut or outputOwned.data()
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -1942,7 +1942,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -2063,7 +2063,7 @@ private:
     size_t producedCount = 0;
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -2081,9 +2081,9 @@ PVSM_NO_IF_CONVERSION_END
 namespace VMM {
 
     // Internal aliases (kept local; callers never name the impl types directly).
-    namespace internal {
+    namespace detail {
         template <class T> using Tag = hwy::HWY_NAMESPACE::ScalableTag<T>;
-        template <class T> using Run = hwy::HWY_NAMESPACE::vmm::internal::RunSpan<Tag<T>>;
+        template <class T> using Run = hwy::HWY_NAMESPACE::vmm::detail::RunSpan<Tag<T>>;
 
         // Convert the public spans into the impl's RunSpan vector (read in place,
         // never copied). Kept internal so the public API stays free of impl types.
@@ -2116,12 +2116,12 @@ namespace VMM {
     // EXACTLY to the total item count (no overshoot). Allocates the output for you.
     template <class T>
     inline std::vector<T> merge(const Runs<T>& runs) {
-        namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
-        const internal::Tag<T> d;
+        namespace ms = hwy::HWY_NAMESPACE::vmm::detail;
+        const detail::Tag<T> d;
         const std::size_t total = totalItems(runs);
         std::vector<T> out(total);
         if (total == 0) return out;
-        ms::merge(d, internal::toRunSpans(runs), out.data());  // default flags = cached + capped (exactly `total`)
+        ms::merge(d, detail::toRunSpans(runs), out.data());  // default flags = cached + capped (exactly `total`)
         return out;
     }
 
@@ -2130,10 +2130,10 @@ namespace VMM {
     // ANY alignment is fine (the capped store never overshoots into trailing memory).
     template <class T>
     inline void merge(const Runs<T>& runs, T* output) {
-        namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
-        const internal::Tag<T> d;
+        namespace ms = hwy::HWY_NAMESPACE::vmm::detail;
+        const detail::Tag<T> d;
         if (totalItems(runs) == 0) return;
-        ms::merge(d, internal::toRunSpans(runs), output);  // default flags = cached + capped (exactly `total`)
+        ms::merge(d, detail::toRunSpans(runs), output);  // default flags = cached + capped (exactly `total`)
     }
 
     // Streaming multiway merge. Wraps the impl's MergeStream so the merged
@@ -2145,10 +2145,10 @@ namespace VMM {
     //   while (s) { auto chunk = s.pull(dst); /* consume chunk == dst[0..size) */ }
     template <class T>
     struct Stream {
-        using PullMerger = hwy::HWY_NAMESPACE::vmm::internal::MergeStream<internal::Tag<T>>;
+        using PullMerger = hwy::HWY_NAMESPACE::vmm::detail::MergeStream<detail::Tag<T>>;
 
         Stream(const Runs<T>& runs, std::size_t chunkSize)
-            : pullMerger(internal::Tag<T>{}, internal::toRunSpans(runs)), chunk(chunkSize) {}
+            : pullMerger(detail::Tag<T>{}, detail::toRunSpans(runs)), chunk(chunkSize) {}
 
         // Pull the next chunk (up to the configured width) into `dst`, advancing the
         // stream. Returns a view over exactly what was written into `dst` (empty once

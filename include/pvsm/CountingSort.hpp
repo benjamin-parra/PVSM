@@ -3,7 +3,7 @@
 // ============================================================================
 //  CountingSort — 1-byte counting-sort base case
 // ============================================================================
-namespace PVSM { namespace internal {
+namespace PVSM { namespace detail {
 
     // Counting sort for 1-byte keys (u8/i8). VQSort has no 1-byte overload (its
     // smallest key is uint16_t), and over a 256-value domain a single O(n) counting
@@ -50,4 +50,4 @@ namespace PVSM { namespace internal {
         }
     }
 
-} }  // namespace PVSM::internal
+} }  // namespace PVSM::detail

@@ -34,10 +34,10 @@ namespace PVSM {
     template <std::size_t B, class T>
     void sort(T* in, T* out, std::size_t n) {
         namespace hn = hwy::HWY_NAMESPACE;
-        namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
+        namespace ms = hwy::HWY_NAMESPACE::vmm::detail;
 
         if (n < B * B) {
-            internal::baseSort(in, n);
+            detail::baseSort(in, n);
             std::memcpy(out, in, n * sizeof(T));
             return;
         }
@@ -45,11 +45,11 @@ namespace PVSM {
 
         // Pipeline: call the phase lambdas in order. Count<B> keeps B a compile-time
         // constant, deducible, so no .operator()<B> at the seam.
-        auto blocks = internal::blockSortPhase(internal::Count<B>{}, in, n);  // sorts `in` in place
-        auto pivots = internal::pivotSelectionPhase(blocks);
-        auto runs   = internal::partitioningPhase(blocks, pivots);          // sub-spans of `in`
+        auto blocks = detail::blockSortPhase(detail::Count<B>{}, in, n);  // sorts `in` in place
+        auto pivots = detail::pivotSelectionPhase(blocks);
+        auto runs   = detail::partitioningPhase(blocks, pivots);          // sub-spans of `in`
 
-        auto offsets = internal::bucketOffsetsPhase(runs);   // where each bucket's slice starts
+        auto offsets = detail::bucketOffsetsPhase(runs);   // where each bucket's slice starts
 
         // One capped cached merge per bucket, straight into its contiguous slot of
         // `out` (the masked final store never overshoots — clean seam, no repair).
@@ -72,9 +72,9 @@ namespace PVSM {
     // scratched; `out` holds exactly n.
     template <class T>
     void sort(T* in, T* out, std::size_t n) {
-        const std::size_t buckets = internal::activeProfile().bucketsFor<T>(n);
+        const std::size_t buckets = detail::activeProfile().bucketsFor<T>(n);
         if (buckets <= 1) {
-            internal::baseSort(in, n);
+            detail::baseSort(in, n);
             std::memcpy(out, in, n * sizeof(T));
             return;
         }
@@ -83,7 +83,7 @@ namespace PVSM {
             (void)(... || ((std::size_t{2} << I) == buckets
                            ? (sort<(std::size_t{2} << I)>(in, out, n), true)
                            : false));
-        }(std::make_index_sequence<std::bit_width(internal::MAX_AUTO_BUCKETS) - 1>{});
+        }(std::make_index_sequence<std::bit_width(detail::MAX_AUTO_BUCKETS) - 1>{});
     }
 
     // sort<B>(in, n) -> vector — convenience (standard phases): allocate the

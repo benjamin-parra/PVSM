@@ -28,10 +28,10 @@
 // VQSort): the same swap-one-lambda contract as the phases, edited once and
 // picked up at every base-sort site. makeArray is a declarative std::array helper.
 
-namespace PVSM { namespace internal {
+namespace PVSM { namespace detail {
 
     namespace hn = hwy::HWY_NAMESPACE;
-    namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
+    namespace ms = hwy::HWY_NAMESPACE::vmm::detail;
 
     template<typename T>
     using Block = std::span<T>;
@@ -187,4 +187,4 @@ namespace PVSM { namespace internal {
         return offsets;
     };
 
-} }  // namespace PVSM::internal
+} }  // namespace PVSM::detail

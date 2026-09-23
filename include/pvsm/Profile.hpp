@@ -102,7 +102,7 @@ namespace PVSM {
 
 }  // namespace PVSM
 
-namespace PVSM { namespace internal {
+namespace PVSM { namespace detail {
 
     // Largest bucket count the auto entry will choose. The merge kernel itself has
     // NO hard run-count limit, but sort<B> keeps its B x B tables (runs, pivot
@@ -230,13 +230,13 @@ namespace PVSM { namespace internal {
         return std::to_string(bytes) + " B";
     }
 
-} }  // namespace PVSM::internal
+} }  // namespace PVSM::detail
 
 namespace PVSM {
 
     template <class T>
     std::size_t Profile::bucketsFor(std::size_t n) const {
-        const std::size_t want = buckets.value ? buckets.value : internal::autoBucketCount<T>(n, *this);
+        const std::size_t want = buckets.value ? buckets.value : detail::autoBucketCount<T>(n, *this);
         return want <= 1 ? 1 : std::bit_ceil(want);
     }
 
@@ -249,11 +249,11 @@ namespace PVSM {
         };
         add("threads", std::to_string(threads.value), threads.origin);
         add("buckets", buckets.value ? std::to_string(buckets.value) : "auto", buckets.origin);
-        add("l3Bytes", internal::formatBytes(l3Bytes.value), l3Bytes.origin);
+        add("l3Bytes", detail::formatBytes(l3Bytes.value), l3Bytes.origin);
         add("l3Sharers", std::to_string(l3Sharers.value), l3Sharers.origin);
         add("l3Instances", std::to_string(l3Instances.value), l3Instances.origin);
-        add("l3TotalBytes", internal::formatBytes(l3TotalBytes.value), l3TotalBytes.origin);
-        add("l1dBytes", internal::formatBytes(l1dBytes.value), l1dBytes.origin);
+        add("l3TotalBytes", detail::formatBytes(l3TotalBytes.value), l3TotalBytes.origin);
+        add("l1dBytes", detail::formatBytes(l1dBytes.value), l1dBytes.origin);
         add("l3Level", std::to_string(l3Level.value), l3Level.origin);
         return s;
     }
@@ -267,10 +267,10 @@ namespace PVSM {
     // Config by value: a const& parameter makes GCC's -Wdangling-reference flag
     // every `const Profile& p = init({...});`.
     inline const Profile& init(Config config = {}) {
-        internal::ProfileState& s = internal::profileState();
+        detail::ProfileState& s = detail::profileState();
         std::lock_guard<std::mutex> lock(s.mutex);
         if (s.initialized && !config.force) return *s.current.load(std::memory_order_acquire);
-        const Profile& p = internal::publishProfile(s, config);
+        const Profile& p = detail::publishProfile(s, config);
         s.initialized = true;
         #pragma omp parallel
         { }   // empty region: creates the pool now, not inside the first sort

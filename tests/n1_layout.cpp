@@ -40,7 +40,7 @@
 #include <vector>
 
 namespace hn = hwy::HWY_NAMESPACE;
-namespace vi = hwy::HWY_NAMESPACE::vmm::internal;
+namespace vi = hwy::HWY_NAMESPACE::vmm::detail;
 
 // Pre-fix Merger<D> layout; the fixed Merger must be exactly this size.
 template <class D>

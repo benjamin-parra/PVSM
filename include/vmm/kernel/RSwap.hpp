@@ -6,7 +6,7 @@
 // Exposes RSwap, RSwapAD, and BitonicMerge.
 
 HWY_BEFORE_NAMESPACE();
-namespace hwy { namespace HWY_NAMESPACE {
+namespace hwy { namespace HWY_NAMESPACE { namespace vmm::detail {
 
     namespace hn = hwy::HWY_NAMESPACE;
 
@@ -158,5 +158,5 @@ namespace hwy { namespace HWY_NAMESPACE {
     }
 
 
-}}  // namespace HWY_NAMESPACE, hwy
+}}}  // namespace vmm::detail, HWY_NAMESPACE, hwy
 HWY_AFTER_NAMESPACE();

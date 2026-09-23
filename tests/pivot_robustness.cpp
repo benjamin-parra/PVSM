@@ -37,7 +37,7 @@
 #include <omp.h>
 
 using T = std::uint32_t;
-namespace pi = PVSM::internal;
+namespace pi = PVSM::detail;
 
 static long long g_fail = 0;
 

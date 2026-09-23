@@ -66,7 +66,7 @@
 // Exposes RSwap, RSwapAD, and BitonicMerge.
 
 HWY_BEFORE_NAMESPACE();
-namespace hwy { namespace HWY_NAMESPACE {
+namespace hwy { namespace HWY_NAMESPACE { namespace vmm::detail {
 
     namespace hn = hwy::HWY_NAMESPACE;
 
@@ -218,7 +218,7 @@ namespace hwy { namespace HWY_NAMESPACE {
     }
 
 
-}}  // namespace HWY_NAMESPACE, hwy
+}}}  // namespace vmm::detail, HWY_NAMESPACE, hwy
 HWY_AFTER_NAMESPACE();
 
 // ============================================================================
@@ -235,7 +235,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace kernel {
 namespace way8 {
@@ -256,7 +256,7 @@ HWY_INLINE void routeHeadsBranchy(T*& loadFrom, T*& opposite) {
 }  // namespace way8
 }  // namespace kernel
 
-}  // namespace vmm::internal
+}  // namespace vmm::detail
 
 }  // namespace HWY_NAMESPACE
 }  // namespace hwy
@@ -272,7 +272,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -398,7 +398,7 @@ struct Merger {
     }
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -417,7 +417,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -616,7 +616,7 @@ concept DrainPolicyFor = requires(F f, hn::TFromD<D>* loadFrom) {
 
 } // namespace kernel
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -638,7 +638,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -925,7 +925,7 @@ HWY_INLINE void mergeToStream(
 
 } // namespace kernel
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -948,7 +948,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -1352,7 +1352,7 @@ struct MergerNode {
 
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -1374,7 +1374,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -1762,7 +1762,7 @@ private:
     size_t total     = 0;
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -1786,7 +1786,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -1920,7 +1920,7 @@ private:
     T*           outBuffer = nullptr;                // == externalOut or outputOwned.data()
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -1943,7 +1943,7 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-namespace vmm::internal {
+namespace vmm::detail {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
@@ -2064,7 +2064,7 @@ private:
     size_t producedCount = 0;
 };
 
-} // namespace vmm::internal
+} // namespace vmm::detail
 
 } // namespace HWY_NAMESPACE
 } // namespace hwy
@@ -2082,9 +2082,9 @@ PVSM_NO_IF_CONVERSION_END
 namespace VMM {
 
     // Internal aliases (kept local; callers never name the impl types directly).
-    namespace internal {
+    namespace detail {
         template <class T> using Tag = hwy::HWY_NAMESPACE::ScalableTag<T>;
-        template <class T> using Run = hwy::HWY_NAMESPACE::vmm::internal::RunSpan<Tag<T>>;
+        template <class T> using Run = hwy::HWY_NAMESPACE::vmm::detail::RunSpan<Tag<T>>;
 
         // Convert the public spans into the impl's RunSpan vector (read in place,
         // never copied). Kept internal so the public API stays free of impl types.
@@ -2117,12 +2117,12 @@ namespace VMM {
     // EXACTLY to the total item count (no overshoot). Allocates the output for you.
     template <class T>
     inline std::vector<T> merge(const Runs<T>& runs) {
-        namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
-        const internal::Tag<T> d;
+        namespace ms = hwy::HWY_NAMESPACE::vmm::detail;
+        const detail::Tag<T> d;
         const std::size_t total = totalItems(runs);
         std::vector<T> out(total);
         if (total == 0) return out;
-        ms::merge(d, internal::toRunSpans(runs), out.data());  // default flags = cached + capped (exactly `total`)
+        ms::merge(d, detail::toRunSpans(runs), out.data());  // default flags = cached + capped (exactly `total`)
         return out;
     }
 
@@ -2131,10 +2131,10 @@ namespace VMM {
     // ANY alignment is fine (the capped store never overshoots into trailing memory).
     template <class T>
     inline void merge(const Runs<T>& runs, T* output) {
-        namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
-        const internal::Tag<T> d;
+        namespace ms = hwy::HWY_NAMESPACE::vmm::detail;
+        const detail::Tag<T> d;
         if (totalItems(runs) == 0) return;
-        ms::merge(d, internal::toRunSpans(runs), output);  // default flags = cached + capped (exactly `total`)
+        ms::merge(d, detail::toRunSpans(runs), output);  // default flags = cached + capped (exactly `total`)
     }
 
     // Streaming multiway merge. Wraps the impl's MergeStream so the merged
@@ -2146,10 +2146,10 @@ namespace VMM {
     //   while (s) { auto chunk = s.pull(dst); /* consume chunk == dst[0..size) */ }
     template <class T>
     struct Stream {
-        using PullMerger = hwy::HWY_NAMESPACE::vmm::internal::MergeStream<internal::Tag<T>>;
+        using PullMerger = hwy::HWY_NAMESPACE::vmm::detail::MergeStream<detail::Tag<T>>;
 
         Stream(const Runs<T>& runs, std::size_t chunkSize)
-            : pullMerger(internal::Tag<T>{}, internal::toRunSpans(runs)), chunk(chunkSize) {}
+            : pullMerger(detail::Tag<T>{}, detail::toRunSpans(runs)), chunk(chunkSize) {}
 
         // Pull the next chunk (up to the configured width) into `dst`, advancing the
         // stream. Returns a view over exactly what was written into `dst` (empty once
@@ -2217,7 +2217,7 @@ namespace VMM {
 #include <sys/types.h>
 #endif
 
-namespace PVSM { namespace internal {
+namespace PVSM { namespace detail {
 
     // What the OS reports about the caches. 0 = not reported.
     struct CacheTopology {
@@ -2409,7 +2409,7 @@ namespace PVSM { namespace internal {
         return topology;
     }
 
-} }  // namespace PVSM::internal
+} }  // namespace PVSM::detail
 
 // ============================================================================
 //  Profile — PVSM::Config, PVSM::Profile, PVSM::init and the auto bucket count
@@ -2511,7 +2511,7 @@ namespace PVSM {
 
 }  // namespace PVSM
 
-namespace PVSM { namespace internal {
+namespace PVSM { namespace detail {
 
     // Largest bucket count the auto entry will choose. The merge kernel itself has
     // NO hard run-count limit, but sort<B> keeps its B x B tables (runs, pivot
@@ -2639,13 +2639,13 @@ namespace PVSM { namespace internal {
         return std::to_string(bytes) + " B";
     }
 
-} }  // namespace PVSM::internal
+} }  // namespace PVSM::detail
 
 namespace PVSM {
 
     template <class T>
     std::size_t Profile::bucketsFor(std::size_t n) const {
-        const std::size_t want = buckets.value ? buckets.value : internal::autoBucketCount<T>(n, *this);
+        const std::size_t want = buckets.value ? buckets.value : detail::autoBucketCount<T>(n, *this);
         return want <= 1 ? 1 : std::bit_ceil(want);
     }
 
@@ -2658,11 +2658,11 @@ namespace PVSM {
         };
         add("threads", std::to_string(threads.value), threads.origin);
         add("buckets", buckets.value ? std::to_string(buckets.value) : "auto", buckets.origin);
-        add("l3Bytes", internal::formatBytes(l3Bytes.value), l3Bytes.origin);
+        add("l3Bytes", detail::formatBytes(l3Bytes.value), l3Bytes.origin);
         add("l3Sharers", std::to_string(l3Sharers.value), l3Sharers.origin);
         add("l3Instances", std::to_string(l3Instances.value), l3Instances.origin);
-        add("l3TotalBytes", internal::formatBytes(l3TotalBytes.value), l3TotalBytes.origin);
-        add("l1dBytes", internal::formatBytes(l1dBytes.value), l1dBytes.origin);
+        add("l3TotalBytes", detail::formatBytes(l3TotalBytes.value), l3TotalBytes.origin);
+        add("l1dBytes", detail::formatBytes(l1dBytes.value), l1dBytes.origin);
         add("l3Level", std::to_string(l3Level.value), l3Level.origin);
         return s;
     }
@@ -2676,10 +2676,10 @@ namespace PVSM {
     // Config by value: a const& parameter makes GCC's -Wdangling-reference flag
     // every `const Profile& p = init({...});`.
     inline const Profile& init(Config config = {}) {
-        internal::ProfileState& s = internal::profileState();
+        detail::ProfileState& s = detail::profileState();
         std::lock_guard<std::mutex> lock(s.mutex);
         if (s.initialized && !config.force) return *s.current.load(std::memory_order_acquire);
-        const Profile& p = internal::publishProfile(s, config);
+        const Profile& p = detail::publishProfile(s, config);
         s.initialized = true;
         #pragma omp parallel
         { }   // empty region: creates the pool now, not inside the first sort
@@ -2700,7 +2700,7 @@ struct std::formatter<PVSM::Profile, char> : std::formatter<std::string_view, ch
 // ============================================================================
 //  CountingSort — 1-byte counting-sort base case
 // ============================================================================
-namespace PVSM { namespace internal {
+namespace PVSM { namespace detail {
 
     // Counting sort for 1-byte keys (u8/i8). VQSort has no 1-byte overload (its
     // smallest key is uint16_t), and over a 256-value domain a single O(n) counting
@@ -2747,7 +2747,7 @@ namespace PVSM { namespace internal {
         }
     }
 
-} }  // namespace PVSM::internal
+} }  // namespace PVSM::detail
 
 // ============================================================================
 //  Phases — sample-sort phase primitives (configurable lambdas)
@@ -2777,10 +2777,10 @@ namespace PVSM { namespace internal {
 // VQSort): the same swap-one-lambda contract as the phases, edited once and
 // picked up at every base-sort site. makeArray is a declarative std::array helper.
 
-namespace PVSM { namespace internal {
+namespace PVSM { namespace detail {
 
     namespace hn = hwy::HWY_NAMESPACE;
-    namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
+    namespace ms = hwy::HWY_NAMESPACE::vmm::detail;
 
     template<typename T>
     using Block = std::span<T>;
@@ -2936,7 +2936,7 @@ namespace PVSM { namespace internal {
         return offsets;
     };
 
-} }  // namespace PVSM::internal
+} }  // namespace PVSM::detail
 
 // ============================================================================
 //  PVSM — Parallel Vectorized Sample-Merge
@@ -2965,10 +2965,10 @@ namespace PVSM {
     template <std::size_t B, class T>
     void sort(T* in, T* out, std::size_t n) {
         namespace hn = hwy::HWY_NAMESPACE;
-        namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
+        namespace ms = hwy::HWY_NAMESPACE::vmm::detail;
 
         if (n < B * B) {
-            internal::baseSort(in, n);
+            detail::baseSort(in, n);
             std::memcpy(out, in, n * sizeof(T));
             return;
         }
@@ -2976,11 +2976,11 @@ namespace PVSM {
 
         // Pipeline: call the phase lambdas in order. Count<B> keeps B a compile-time
         // constant, deducible, so no .operator()<B> at the seam.
-        auto blocks = internal::blockSortPhase(internal::Count<B>{}, in, n);  // sorts `in` in place
-        auto pivots = internal::pivotSelectionPhase(blocks);
-        auto runs   = internal::partitioningPhase(blocks, pivots);          // sub-spans of `in`
+        auto blocks = detail::blockSortPhase(detail::Count<B>{}, in, n);  // sorts `in` in place
+        auto pivots = detail::pivotSelectionPhase(blocks);
+        auto runs   = detail::partitioningPhase(blocks, pivots);          // sub-spans of `in`
 
-        auto offsets = internal::bucketOffsetsPhase(runs);   // where each bucket's slice starts
+        auto offsets = detail::bucketOffsetsPhase(runs);   // where each bucket's slice starts
 
         // One capped cached merge per bucket, straight into its contiguous slot of
         // `out` (the masked final store never overshoots — clean seam, no repair).
@@ -3003,9 +3003,9 @@ namespace PVSM {
     // scratched; `out` holds exactly n.
     template <class T>
     void sort(T* in, T* out, std::size_t n) {
-        const std::size_t buckets = internal::activeProfile().bucketsFor<T>(n);
+        const std::size_t buckets = detail::activeProfile().bucketsFor<T>(n);
         if (buckets <= 1) {
-            internal::baseSort(in, n);
+            detail::baseSort(in, n);
             std::memcpy(out, in, n * sizeof(T));
             return;
         }
@@ -3014,7 +3014,7 @@ namespace PVSM {
             (void)(... || ((std::size_t{2} << I) == buckets
                            ? (sort<(std::size_t{2} << I)>(in, out, n), true)
                            : false));
-        }(std::make_index_sequence<std::bit_width(internal::MAX_AUTO_BUCKETS) - 1>{});
+        }(std::make_index_sequence<std::bit_width(detail::MAX_AUTO_BUCKETS) - 1>{});
     }
 
     // sort<B>(in, n) -> vector — convenience (standard phases): allocate the

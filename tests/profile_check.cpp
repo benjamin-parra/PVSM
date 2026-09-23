@@ -47,13 +47,13 @@ static bool sortsCorrectly(std::size_t n) {
 
 // A profile with every rule input given (machine-independent).
 static PVSM::Profile given(std::size_t threads, std::size_t l3, std::size_t sharers) {
-    return PVSM::internal::resolveProfile(
-        { .threads = threads, .l3Bytes = l3, .l3Sharers = sharers }, PVSM::internal::CacheTopology{});
+    return PVSM::detail::resolveProfile(
+        { .threads = threads, .l3Bytes = l3, .l3Sharers = sharers }, PVSM::detail::CacheTopology{});
 }
 
 int main() {
     using PVSM::Origin;
-    namespace pi = PVSM::internal;
+    namespace pi = PVSM::detail;
     constexpr std::size_t MiB = std::size_t{1} << 20;
     for (const char* v : {"PVSM_THREADS", "PVSM_BUCKETS", "PVSM_L3_BYTES", "PVSM_L3_SHARERS", "PVSM_L1D_BYTES"})
         unsetenv(v);

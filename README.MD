@@ -98,8 +98,9 @@ tools/                   dev tools: amalgamate.py (regenerate single_include),
 tests/                   correctness suite (ctest)
 ```
 
-Public namespaces are top-level `PVSM` / `VMM`; the internals live in
-`PVSM::internal` (sort) and `hwy::HWY_NAMESPACE::vmm::internal` (merge kernel).
+Public namespaces are top-level `PVSM` / `VMM`; the implementation lives in
+`PVSM::detail` (sort), `VMM::detail` (merge adapters) and
+`hwy::HWY_NAMESPACE::vmm::detail` (the per-target merge kernel).
 
 ### Split vs single-include
 
