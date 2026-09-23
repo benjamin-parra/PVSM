@@ -80,7 +80,8 @@ std::cout << p << '\n';                        // every field with its origin
 
 `T` deduces from the arguments — no explicit template parameter needed at the call
 site. Supported key types: `u8/i8` (counting-sort base case) through `u64/i64`,
-`f32/f64`. Floats may hold ±inf; NaN is not supported. The sort is not stable, and
+`f32/f64`. Floats may hold ±inf; NaN is not supported. The sort is not stable (for
+floats, a permutation under `==`: zeros may change sign when both signs occur), and
 `sort<B>` keeps `B x B` tables on the caller's stack (~8.4 MB for `sort<512, int64_t>`;
 the auto entry stops at 256) — details in [docs/reference/api.md](docs/reference/api.md).
 

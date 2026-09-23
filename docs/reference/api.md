@@ -7,7 +7,8 @@ tags: [reference]
 
 Everything is a template; `T` deduces from the pointer or spans. Supported keys:
 `u8/i8` through `u64/i64`, and `f32/f64`. Floats may contain `±inf` (ordered as
-usual); `NaN` is unsupported (no total order).
+usual); `NaN` is unsupported (no total order): with a `NaN` in the input the result
+is undefined.
 
 ## PVSM -- the sort
 
@@ -29,7 +30,10 @@ template <class T>                std::vector<T> sort(T* in, std::size_t n); // 
   thread's stack: ~2.1 MB for `sort<256, int64_t>`, **~8.4 MB for `sort<512, int64_t>`**,
   which overflows the default 8 MB main-thread stack. The auto entry never picks more
   than 256; call an explicit `sort<512>` only from a thread with a large enough stack.
-- Not stable: equal keys (e.g. `-0.0` and `+0.0`) come out in no particular order.
+- Not stable, and for floats not bit-exact: the output is a permutation of the input
+  under `==`. When both `-0.0` and `+0.0` occur, zeros may change sign (the count of
+  each may change); integer keys, and floats with a single zero sign, come out
+  bit-exact. If zero bits matter, canonicalize first (`if (x == 0) x = 0;`).
 - `B` is a power of two; omit it for the auto pick ([[05-choosing-B]]), which reads the
   `Profile` below.
 
@@ -61,6 +65,8 @@ bool more = bool(s);            // true while not drained (== !s.done())
 - Runs may live anywhere in memory (separate buffers, any order, any alignment) but must
   be pairwise disjoint or identical; partially overlapping runs are unsupported.
 - Concatenating every `StreamW` chunk equals `merge(runs)`.
+- Same key rules as the sort: not stable; floats come out as a permutation under `==`
+  (zeros may change sign when both signs occur); no `NaN` in the runs.
 
 ## PVSM -- configuration (`Config`, `Profile`, `init`)
 

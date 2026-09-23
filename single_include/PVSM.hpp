@@ -2201,6 +2201,11 @@ PVSM_NO_IF_CONVERSION_END
 // passed as a `VMM::Runs<T>` (a vector of run spans); the merge is the CAPPED
 // cached path, so the output is written contiguously with EXACTLY `total` items
 // and zero overshoot, at any alignment.
+// Not stable: equal keys from different runs come out in no particular order.
+// For floats the output is a permutation of the inputs under ==, not bit for
+// bit: when both -0.0 and +0.0 occur, zeros may change sign. Integer keys, and
+// floats with a single zero sign, are reproduced bit-exact. Floats may hold
+// ±inf; NaN is NOT supported (no total order: the result is undefined).
 namespace VMM {
 
     // Internal aliases (kept local; callers never name the impl types directly).
@@ -2222,8 +2227,8 @@ namespace VMM {
 
     // Public input type: a collection of already-sorted runs, each a half-open
     // [begin, end) span<T>. T DEDUCES from here, so VMM::merge / VMM::StreamW need no
-    // explicit template argument. Run contents must be sorted ascending; they are
-    // read in place, never copied or mutated.
+    // explicit template argument. Run contents must be sorted ascending (no NaN);
+    // they are read in place, never copied or mutated.
     template <class T>
     using Runs = std::vector<std::span<T>>;
 
@@ -3146,8 +3151,10 @@ namespace PVSM { namespace detail {
 //   * `out` holds EXACTLY `n` items; ANY alignment (the capped merge never
 //     overshoots).
 //   * Keys: u8/i8 .. u64/i64, f32/f64. Floats may hold ±inf; NaN is NOT supported
-//     (no total order). The sort is not stable: equal keys (e.g. -0.0 and +0.0)
-//     come out in no particular order.
+//     (no total order: with a NaN in `in` the result is undefined). Not stable, and
+//     for floats `out` is a permutation of `in` under ==, not bit for bit: when both
+//     -0.0 and +0.0 occur, zeros may change sign (the -0.0/+0.0 counts may change).
+//     Integer keys, and floats with a single zero sign, come out bit-exact.
 //   * STACK: sort<B> keeps its B x B tables (the runs table, the pivot candidates)
 //     on the CALLING thread's stack: ~2.1 MB for sort<256, int64_t>, ~8.4 MB for
 //     sort<512, int64_t> — more than the default 8 MB main-thread stack on Linux,
