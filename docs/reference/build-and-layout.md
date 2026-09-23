@@ -29,11 +29,12 @@ no noisy performance A/B needed. Regenerate the single-file builds with
 
 ## Dependencies (system-installed)
 
-Highway (`hwy` + `hwy_contrib`), `cpuinfo` (probes L3 for the auto bucket count),
-OpenMP, pthreads.
+Highway (`hwy` + `hwy_contrib`), OpenMP, pthreads. The cache topology the auto bucket
+count needs is read from the OS (`include/pvsm/Hardware.hpp`); there is no other
+dependency.
 
 ```sh
-pacman -S --needed cmake gcc highway cpuinfo    # Arch / WSL
+pacman -S --needed cmake gcc highway    # Arch / WSL
 ```
 
 ## CMake
@@ -46,8 +47,8 @@ cmake --build build -j
 ```
 
 - Built executables land in `bin/` (gitignored).
-- `-DPVSM_MEM_CHANNELS=N` sets the memory-channel knob (unused by the auto rule since
-  the per-thread-L3 policy; [[05-choosing-B]]).
+- Runtime configuration (thread count, pinned `B`, cache sizes) goes through
+  `PVSM::init` or the `PVSM_*` environment variables, not the build ([[api]]).
 - `pvsm_bench` (`tools/pvsm_bench.cpp`) only times `PVSM::sort<B>` for the G2 gate
   (`tools/g2_bench.sh`). Benchmarks against other sorters live in pvsm-bench.
 

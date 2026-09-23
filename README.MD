@@ -68,6 +68,11 @@ VMM::merge(runs, out);                  // into your buffer (exactly totalItems(
 
 VMM::Stream<T> s = VMM::StreamW(runs, chunk);   // chunked / streaming
 while (s) { auto got = s.pull(dst); /* consume got == dst[0..got.size()) */ }
+
+// --- configuration (optional) -------------------------------------------
+const PVSM::Profile& p = PVSM::init();         // detect once + start the OpenMP pool
+PVSM::init({.threads = 8, .force = true});     // pin fields (PVSM_* env vars work too)
+std::cout << p << '\n';                        // every field with its origin
 ```
 
 `T` deduces from the arguments — no explicit template parameter needed at the call
@@ -112,11 +117,12 @@ used whenever the layout changes).
 
 ## Build
 
-Dependencies (system-installed): Highway (`hwy` + `hwy_contrib`), `cpuinfo`
-(probes L3 for the auto bucket count), OpenMP, pthreads. On Arch/WSL:
+Dependencies (system-installed): Highway (`hwy` + `hwy_contrib`), OpenMP, pthreads.
+The cache topology the auto bucket count needs is read from the OS (Linux sysfs,
+Windows `GetLogicalProcessorInformationEx`, macOS `sysctl`). On Arch/WSL:
 
 ```bash
-pacman -S --needed cmake gcc highway cpuinfo
+pacman -S --needed cmake gcc highway
 ```
 
 ```bash
@@ -129,10 +135,10 @@ cmake --build build -j
 Executables land in `bin/` (gitignored). The header-only `pvsm` INTERFACE target
 carries the `include/` path for consumers.
 
-## Bucket count and memory channels
+## Bucket count
 
-`PVSM::sort(p, n)` (auto-fit) picks the bucket count `B` from `N`, the thread
-count and the L3 topology (cpuinfo):
+`PVSM::sort(in, out, n)` (auto) picks the bucket count `B` from `n`, the thread
+count and the L3 topology, as resolved once into a `PVSM::Profile`:
 
 - **1 thread:** no merge at all — base sort + one copy (10–27% faster than the
   best `B`-way merge on one thread).
@@ -141,10 +147,27 @@ count and the L3 topology (cpuinfo):
   leaves two threads with an extra round: measured 29–62% slower.
 - **Cache-resident blocks (3+ threads):** blocks of ~2× a thread's share of its
   L3 (`L3 / threads on that L3`), so large inputs get more buckets than threads.
+  At most 256.
 
-Worst loss against the best `B` of a full sweep: 8.4% on a 2-channel 6-core Zen3,
-4.8% on a 32-core 8-channel Zen3, 1.5% on a 64-core 12-channel Zen4
-([docs/05-choosing-B.md](docs/05-choosing-B.md)). Or pass `B` explicitly:
+Worst loss against the best `B` of a full sweep: 8.4% on a 6-core Zen3 desktop,
+4.8% on a 32-core Zen3, 1.5% on a 64-core Zen4
+([docs/05-choosing-B.md](docs/05-choosing-B.md)).
+
+The Profile is resolved by `PVSM::init()` — or lazily by the first auto sort —
+field by field from what you pass (`PVSM::Config`), then `PVSM_*` environment
+variables, then detection (OpenMP threads; L3 size and sharers from the OS), then
+explicit defaults (L3 8 MiB, sharers = threads). Each field records where its value
+came from, and the Profile prints itself:
+
+```cpp
+PVSM::init({.threads = 12});
+std::cout << PVSM::init() << '\n';
+// threads=12 (given), buckets=auto (default), l3Bytes=32 MiB (detected), l3Sharers=12 (detected),
+// l3Instances=1 (detected), l3TotalBytes=32 MiB (detected), l1dBytes=32 KiB (detected), l3Level=3 (detected)
+std::size_t B = PVSM::init().bucketsFor<std::uint32_t>(n);   // the B the auto sort uses
+```
+
+Or pass `B` explicitly:
 
 ```cpp
 PVSM::sort<64>(in, out, n);     // 64 buckets

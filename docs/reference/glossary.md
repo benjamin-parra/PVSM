@@ -43,6 +43,13 @@ block-sort `->` pivot-selection `->` partition `->` bucket-offsets `->` merge. T
 phase lambdas (the last, `bucketOffsetsPhase`, owns the output layout) plus the merge.
 See [[03-how-the-sort-works]].
 
+## Configuration
+
+- **Profile** -- the resolved inputs of the auto bucket count (threads, pinned `B`, L3
+  size and sharers, ...), each with its **origin**: `given` (a `PVSM::Config` field
+  passed to `PVSM::init`), `env` (a `PVSM_*` variable), `detected` (OpenMP / the OS) or
+  `default`. See [[api]] and [[05-choosing-B]].
+
 ## Layout
 
 - **split** -- the canonical sources under `include/` (`pvsm/` and `vmm/`).

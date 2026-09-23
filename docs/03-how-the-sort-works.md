@@ -135,9 +135,8 @@ and `makeArray` still unroll). See [[glossary]] (`Count`).
   [[08-results]].
 - **Counting sort for 1-byte keys.** VQSort has no good `u8`/`i8` path; following its own
   recommendation, those drop to a counting sort (`include/pvsm/CountingSort.hpp`).
-- **The bucket count adapts to the machine.** `B` defaults to a channel-aware auto pick:
-  enough buckets to keep each block's sort resident in a thread's slice of L3, and more
-  when extra memory channels give the bandwidth to split smaller. Full rule in
-  [[05-choosing-B]].
+- **The bucket count adapts to the machine.** `B` defaults to an auto pick: balanced
+  over the threads, and enough buckets to keep each block's sort within ~2x a thread's
+  share of L3 (read from the OS into a `PVSM::Profile`). Full rule in [[05-choosing-B]].
 
 Next: [[04-how-the-merge-works]]. Related: [[05-choosing-B]], [[06-why-this-design]].

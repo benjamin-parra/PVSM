@@ -29,7 +29,7 @@ and a bucket to merge. Two effects decide how far past `T` to go:
    desktop. With one or two threads memory is not the bottleneck and bigger blocks
    (a cheaper, narrower merge) win; with one thread any merge is pure extra work.
 
-So the auto rule is (`T` = `omp_get_max_threads()`, `s` = `sizeof(T)`):
+So the auto rule is (`T` = `Profile::threads`, the OpenMP thread count; `s` = `sizeof(T)`):
 
 | case | B |
 |---|---|
@@ -39,8 +39,14 @@ So the auto rule is (`T` = `omp_get_max_threads()`, `s` = `sizeof(T)`):
 
 rounded up to a power of two, capped at `MAX_AUTO_BUCKETS = 256` (an explicit
 `sort<512, int64_t>` needs ~8.4 MB of the caller's stack). `L3` is one L3 instance and
-$P_{L3}$ the logical processors sharing it (`l3Bytes()`, `l3Sharers()`, from cpuinfo);
-with `OMP_PROC_BIND=close` the first `min(T, P_L3)` threads share one L3.
+$P_{L3}$ the logical processors sharing it (`Profile::l3Bytes`, `Profile::l3Sharers`,
+read from the OS: Linux sysfs, Windows `GetLogicalProcessorInformationEx`, macOS
+`sysctl`; a machine without L3 uses its L2); with `OMP_PROC_BIND=close` the first
+`min(T, P_L3)` threads share one L3. Every input can be pinned through `PVSM::init`
+or a `PVSM_*` environment variable, and falls back to an explicit default when the OS
+reports nothing (L3 8 MiB, $P_{L3}$ = `T`) -- see [[api]]. There is no memory-channel
+input: the per-thread L3 share explained the optimum on 2-, 8- and 12-channel machines
+alike.
 
 ## Where the rule comes from
 
@@ -56,19 +62,14 @@ on the 2-channel desktop `B = T` loses 22-67% at T = 3, 6, 12 (balance) and up t
 T = 4 (cache), and the best block size follows the per-thread L3 share exactly as on
 the servers.
 
-## Memory channels
-
-`memChannels()` / `-DPVSM_MEM_CHANNELS=N` still exist for build compatibility, but the
-auto rule no longer reads them: the per-thread L3 share explained the optimum on 2, 8
-and 12 channels alike.
-
 ## Practical guidance
 
 - **Just sorting?** Use auto (`PVSM::sort(in, out, n)`) and move on.
-- **Tuning by hand?** Start from the auto `B` (`PVSM::internal::autoBucketCount<T>(n)`,
-  rounded up to a power of two) and sweep a factor of 2 either way.
-- **Reproducible benchmarks?** Pass `B` explicitly so the choice does not move with
-  `omp_get_max_threads()`.
+- **Tuning by hand?** Start from the auto `B` (`PVSM::init().bucketsFor<T>(n)`) and
+  sweep a factor of 2 either way.
+- **Reproducible benchmarks?** Pass `B` explicitly (`sort<B>`), or pin it for the auto
+  entry (`PVSM::init({.buckets = B})` / `PVSM_BUCKETS=B`), so the choice does not move
+  with the thread count or the machine. Print `PVSM::init()` to record every input.
 
-Reference: `autoBucketCount` in `include/PVSM.hpp`; the probes in
-`include/pvsm/Hardware.hpp`. Background term: [[glossary]] (`B`).
+Reference: `autoBucketCount` and `Profile` in `include/pvsm/Profile.hpp`; the OS cache
+detection in `include/pvsm/Hardware.hpp`. Background term: [[glossary]] (`B`).

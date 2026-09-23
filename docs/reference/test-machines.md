@@ -7,9 +7,11 @@ tags: [reference]
 
 The benchmark platforms referenced in the pvsm-bench results and throughout the docs.
 Listed **by specification** so results are reproducible without access to the
-specific host. Two axes drive most of the sort's behaviour and are called out per
-machine: **SIMD width** (AVX2 vs AVX-512) and **memory channels** (the auto-bucket
-lever — see [[05-choosing-B]]).
+specific host. Two properties drive most of the sort's behaviour and are called out
+per machine: **SIMD width** (AVX2 vs AVX-512) and **memory bandwidth** (channels).
+Neither is an input of the auto bucket count, which reads only the thread count and
+the L3 topology ([[05-choosing-B]]); the per-thread L3 share captured the best `B` on
+2-, 8- and 12-channel machines alike.
 
 ## Laptop — Intel Core i5-1135G7 (Tiger Lake)
 
@@ -24,10 +26,9 @@ lever — see [[05-choosing-B]]).
 | Memory | 8 GB LPDDR4x-4267 (configured 3733), **2 channels** |
 | Toolchains | WSL2 g++ (GCC 16.x); Windows-native MinGW (needs `-Wa,-muse-unaligned-vector-move`) |
 
-**2 channels → bandwidth-poor.** The auto-bucket channel lever stays masked here:
-the optimum is the broad-flat `B ≈ threads`. Wall-clock of AVX-512 sorts swings
-±15–28% from thermal throttling, so verdicts on this box use `perf` cycles/
-instructions, not wall time.
+**2 channels → bandwidth-poor.** Wall-clock of AVX-512 sorts swings ±15–28% from
+thermal throttling, so verdicts on this box use `perf` cycles/instructions, not wall
+time.
 
 ## Logen — AMD Ryzen Threadripper PRO 5975WX (Zen3)
 
@@ -42,11 +43,11 @@ instructions, not wall time.
 | Memory | 256 GB DDR4, **8 channels** (WRX80 platform) |
 | OS / toolchain | Arch Linux, kernel 6.17, GCC 15.2 |
 
-**8 channels → bandwidth-rich.** This is where the auto-bucket channel lever pays:
-more buckets than threads (2×–4×) keeps the block sort cache-resident — measured
-~10–20% faster at large `N` (2²⁷–2²⁸). Primary platform for the multithreaded and
-energy benchmarks; isolate each A/B variant in its own process (cross-variant
-cache/allocator coupling corrupts the comparison).
+**8 channels → bandwidth-rich.** At large `n` the auto rule gives more buckets than
+threads: blocks of ~2× a thread's 4 MiB share of its 32 MiB CCX L3. Primary platform
+for the multithreaded and energy benchmarks and for the G2 gate; isolate each A/B
+variant in its own process (cross-variant cache/allocator coupling corrupts the
+comparison).
 
 ## Patagon — Universidad Austral de Chile HPC cluster
 
