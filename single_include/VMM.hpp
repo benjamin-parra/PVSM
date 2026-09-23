@@ -1512,9 +1512,19 @@ struct DefaultInitAllocator {
 // Buffer size helpers (runtime, Highway-aware)
 // ---------------------------------------------------------------------------
 
+// Round a count up to a whole number of SIMD blocks (W lanes): cursors advance
+// in whole W-blocks, so run and buffer ends are W-rounded.
+inline size_t roundUpToLanes(size_t items, size_t W) {
+    return (items + W - 1) / W * W;
+}
+
 // Fixed, tuned intermediate buffer sizes; a runtime cache-/problem-aware rule
 // did NOT beat them. The env overrides exist solely so mergeSizeSweep can re-map
 // the response surface on a new machine; read exactly once into this snapshot.
+// An override is rounded UP to a multiple of W (at least W) by the helpers
+// below: the kernels advance their cursors in whole W-blocks and stop on `!=`,
+// so a window that is not a multiple of W would run past its end. build()
+// rounds the sizes it derives from them (the l2BufN / 8 fill-cap floor) too.
 struct BufferOverrides {
     size_t l1;   // items, 0 = use the tuned default
     size_t l2;
@@ -1531,22 +1541,27 @@ inline const BufferOverrides& bufferOverrides() {
 }
 
 // L1 buffer (odd intermediate levels + the join inputs). Must stay hot in L1;
-// growing it only hurts (measured). Do NOT scale this up.
+// growing it only hurts (measured). Do NOT scale this up. An MS_L1_ITEMS
+// override is rounded up to a multiple of W.
 template <class D>
 size_t computeL1BufferItems(D d) {
-    if (size_t o = bufferOverrides().l1) return std::max(o, hn::Lanes(d));
-    return std::max(size_t{2} * hn::Lanes(d), size_t{32});
+    const size_t W = hn::Lanes(d);
+    if (size_t o = bufferOverrides().l1) return roundUpToLanes(std::max(o, W), W);
+    return std::max(size_t{2} * W, size_t{32});
 }
 
 // L2 buffer (even intermediate levels), in ITEMS. The 256 is a LANES MULTIPLIER
 // (256 vectors), NOT a run/bucket count — do not conflate it with WAY. Tuned to
 // 4096: fewer refills = fewer DRAM passes; saturates ~4096-8192. The tree has NO
 // hard run-count cap (WAY = next pow-4 >= runs, all buffers dynamic) — beyond
-// the measured range (~256 runs) it is untuned, not limited.
+// the measured range (~256 runs) it is untuned, not limited. An MS_L2_ITEMS
+// override is rounded up to a multiple of W (and so is the l2BufN / 8 term
+// build() derives from it).
 template <class D>
 size_t computeL2BufferItems(D d) {
-    if (size_t o = bufferOverrides().l2) return std::max(o, hn::Lanes(d));
-    return std::max(size_t{256} * hn::Lanes(d), size_t{4096});
+    const size_t W = hn::Lanes(d);
+    if (size_t o = bufferOverrides().l2) return roundUpToLanes(std::max(o, W), W);
+    return std::max(size_t{256} * W, size_t{4096});
 }
 
 // Output-overshoot slack for an UNCAPPED root drive (streaming-pull path and the
@@ -1586,12 +1601,6 @@ inline unsigned fourwayLevelWidth(unsigned level) {
 // step from a node to its parent and to the child slot it fills there.
 inline unsigned parentOf(unsigned nodeIdx)     { return (nodeIdx - 1) / 4; }
 inline unsigned slotInParent(unsigned nodeIdx) { return (nodeIdx - 1) % 4; }
-
-// Round a count up to a whole number of SIMD blocks (W lanes): cursors advance
-// in whole W-blocks, so run and buffer ends are W-rounded.
-inline size_t roundUpToLanes(size_t items, size_t W) {
-    return (items + W - 1) / W * W;
-}
 
 // ===========================================================================
 // Tree — a power-of-4 (WAY) merge tree over already-sorted runs. It OWNS
@@ -1714,9 +1723,9 @@ private:
         const size_t l2BufN   = computeL2BufferItems(d);
         const size_t bufFloor = std::max(size_t{2} * W, size_t{32});
         const size_t fillCap  =
-            std::min(roundUpToLanes(total, W),                             // the stream
-                     std::max(std::max(l2BufN / 8, bufFloor),              // leak-safe floor
-                              roundUpToLanes(3 * total / way, W)));       // ~data share
+            std::min(roundUpToLanes(total, W),                                 // the stream
+                     std::max(std::max(roundUpToLanes(l2BufN / 8, W), bufFloor),   // leak-safe floor
+                              roundUpToLanes(3 * total / way, W)));           // ~data share
         auto capped = [&](size_t tuned) {
             return std::clamp(fillCap, std::min(bufFloor, tuned), tuned);
         };
