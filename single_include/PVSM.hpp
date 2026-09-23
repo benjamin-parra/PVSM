@@ -354,8 +354,11 @@ struct InputStream {
 //                       with its own run's end only (N1). Lives in the tail
 //                       padding after `exhausted`: sizeof(Merger) is unchanged.
 // SVE/RVV vectors are sizeless: the ACLE forbids them as class members.
-// The carry is therefore held as a lane array on those targets; everywhere else
-// the alias is the plain vector (identical codegen), so keep CarrySlot as-is.
+// That holds on EVERY SVE target, scalable (SVE, SVE2) and fixed-width
+// (SVE_256, SVE2_128), and on RVV: the carry is held as a lane array there.
+// HWY_HAVE_SCALABLE alone is not enough: SVE_256/SVE2_128 define it to 0
+// (Lanes() is a compile-time constant) yet the vector type is still sizeless.
+// Everywhere else the alias is the plain vector (identical codegen).
 template <class D>
 struct CarryStore {
     using T = hn::TFromD<D>;
@@ -369,7 +372,8 @@ struct CarryStore {
 };
 
 template <class D>
-using CarrySlot = std::conditional_t<HWY_HAVE_SCALABLE, CarryStore<D>, hn::VFromD<D>>;
+using CarrySlot = std::conditional_t<HWY_HAVE_SCALABLE || HWY_TARGET_IS_SVE, CarryStore<D>,
+                                     hn::VFromD<D>>;
 
 template <class D>
 struct Merger {
