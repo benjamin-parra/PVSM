@@ -1,4 +1,0 @@
-l3Total=32 MB l3=32 MB maxthreads=12
-[local int32 n=2^28 T=3] B in 16..128, auto@2ch=32 auto@2ch=32
-l3Total=32 MB l3=32 MB maxthreads=12
-[local int64 n=2^28 T=3] B in 32..256, auto@2ch=64 auto@2ch=64

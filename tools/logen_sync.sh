@@ -5,7 +5,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-tar cf - include tools tests CMakeLists.txt bench/pvsm_bench.cpp \
+tar cf - include tools tests CMakeLists.txt \
   | ssh smserver 'mkdir -p ~/vmm-cleanup && tar xf - -C ~/vmm-cleanup \
       && cd ~/vmm-cleanup \
       && find tools include tests -type f \( -name "*.sh" -o -name "*.py" -o -name "*.hpp" -o -name "*.cpp" -o -name "*.txt" \) -exec sed -i "s/\r$//" {} + \

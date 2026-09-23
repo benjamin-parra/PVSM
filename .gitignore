@@ -1,7 +1,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# The tracked repo is the header-only library + docs + the test/bench *sources*
-# and skeleton. Everything else — build output, deps, dev scratch, results,
-# presentation material — stays untracked.
+# The tracked repo is the header-only library + docs + tests + its dev tools.
+# Everything else — build output, deps, dev scratch, results, presentation
+# material — stays untracked. Benchmarks live in the pvsm-bench repository.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Build output: out-of-source build*/ trees, in-source CMake droppings, binaries.
@@ -14,14 +14,11 @@ cmake_install.cmake
 Makefile
 _deps/
 
-# Dependencies. Highway, oneTBB and cpuinfo are system-installed (found via
-# find_library). external/ guards a stray local bundle. Origami is GPLv3 and is
-# NOT distributed with this MIT repo: provide it yourself under third_party/origami/
-# and build with -DPVSM_BENCH_ORIGAMI=ON.
+# Dependencies. Highway and cpuinfo are system-installed (found via
+# find_library). external/ guards a stray local bundle.
 external/
-/third_party/origami/
 
-# Dev scratch by file type (bench/tooling drivers, asm dumps, captured data).
+# Dev scratch by file type (tooling drivers, asm dumps, captured data).
 # Note: *.txt also matches CMakeLists.txt — re-included after the blocks below.
 *.txt
 *.s
@@ -39,24 +36,7 @@ tests/*
 !tests/*.sh
 !tests/*.py
 
-# bench/ — track the pvsm_bench source + the dir skeleton, ignore experimental
-# drivers, built binaries and result data.
-bench/*
-!bench/pvsm_bench.cpp
-!bench/kernel_forms.cpp
-!bench/.gitignore
-!bench/results/
-!bench/scripts/
-!bench/plots/
-bench/results/*
-!bench/results/.gitkeep
-!bench/results/masked_vs_headrepair.md
-bench/scripts/*
-!bench/scripts/.gitkeep
-bench/plots/*
-!bench/plots/.gitkeep
-
-# Re-includes (must follow the file-type and tests/bench blocks above).
+# Re-includes (must follow the file-type and tests blocks above).
 !CMakeLists.txt
 !tools/*.py
 !tools/*.sh

@@ -15,7 +15,7 @@ rounds=${1:?rounds}; shift
 dirs=("$@")
 
 for dir in "${dirs[@]}"; do
-  (cd "$dir" && g++ -O3 -march=native -std=c++23 -fopenmp bench/pvsm_bench.cpp \
+  (cd "$dir" && g++ -O3 -march=native -std=c++23 -fopenmp tools/pvsm_bench.cpp \
       -I include -I ~/SampleMerge/external/include -o pvsm_bench \
       -lhwy -lhwy_contrib ~/SampleMerge/external/lib/libcpuinfo.a -latomic -lpthread)
   echo "built: $dir"

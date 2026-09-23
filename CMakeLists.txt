@@ -11,7 +11,7 @@ project(pvsm CXX)
 #   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build -j
 #   ./bin/pvsm_check
-#   ./bin/pvsm_bench <B> <threads> <full|lowcard> <n> <reps>
+#   ./bin/pvsm_bench <B> <threads> <full|lowcard> <n> <reps>   (G2 gate timer)
 # ---------------------------------------------------------------------------
 
 set(CMAKE_CXX_STANDARD 23)
@@ -42,4 +42,11 @@ endif()
 
 enable_testing()
 add_subdirectory(tests)
-add_subdirectory(bench)
+
+# pvsm_bench — the minimal PVSM::sort timer the G2 gate (tools/g2_bench.sh) runs.
+add_executable(pvsm_bench tools/pvsm_bench.cpp)
+target_compile_options(pvsm_bench PRIVATE -O3 -march=native -fpermissive -w)
+target_link_libraries(pvsm_bench PRIVATE
+  pvsm
+  ${HWY_CONTRIB_LIB} ${HWY_LIB} ${CPUINFO_LIB}
+  OpenMP::OpenMP_CXX Threads::Threads atomic)
