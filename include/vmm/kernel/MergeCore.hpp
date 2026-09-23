@@ -146,9 +146,15 @@ HWY_INLINE hn::TFromD<D>* mergeCore(
     return out;
 }
 
-// Leaf pair merge: two raw runs -> the pair's L1 buffer (m.out, fill end
-// m.outEnd). Early-out when the buffer is already full or the pair is exhausted
-// (registers untouched).
+// Leaf pair merge: two raw runs -> the pair's L1 buffer, rewritten from its
+// FIXED start m.out (the join consumed the previous batch) up to m.outEnd,
+// which stays at capacity until the final carry flush pulls it in to the real
+// fill end and sets m.exhausted. Early-out once exhausted (registers
+// untouched): re-entering would flush the carry a second time. m.out ==
+// m.outEnd means an EMPTY window, not a full buffer; since the flush leaves
+// outEnd >= m.out + W and the buffer is >= W items (Tree::build), it never
+// holds on entry — kept only because dropping it perturbs codegen
+// (asm_gate: CHANGED); mergeCore's own room guards make it a no-op anyway.
 template <bool mask = false, class D>
 HWY_INLINE void mergeRunsToBatch(D d, Merger<D>& m,
                                     const InputStream<D>& a,

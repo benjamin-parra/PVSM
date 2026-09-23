@@ -3,7 +3,7 @@
 // ============================================================================
 //  RSwap — bitonic in-register compare-exchange primitives
 // ============================================================================
-// Exposes RSwap, RSwapAD, and BitonicMerge.
+// Exposes HalfCleaner, BitonicMerge, RSwap, and RSwapAD.
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy { namespace HWY_NAMESPACE { namespace vmm::detail {
@@ -104,6 +104,9 @@ namespace hwy { namespace HWY_NAMESPACE { namespace vmm::detail {
         }
     }
 
+    // RSwap — the reference ascending/ascending form: reverse r2, Min/Max, then two
+    // ascending BitonicMerges. No kernel instantiates it; the merge kernels use
+    // RSwapAD (below), which keeps the carry descending and skips the Reverse.
     template <typename Vec>
     HWY_INLINE void RSwap(Vec& r1, Vec& r2) {
         // Step 1: inter-register stride (REG_SIZE)

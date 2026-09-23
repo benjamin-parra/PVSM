@@ -55,9 +55,12 @@ enum class Sink { Batch, Stream };
 //              W-blocks and the drained-checks compare == against it. For a leaf
 //              run this is the W-rounded (padded) end; for a child stream, the
 //              child's batch fill end.
-//   realEnd   — where the actual data ends. realEnd < blockEnd only for an
-//               in-place non-W-aligned leaf run, whose short final block the leaf
-//               kernel completes with MAX lanes.
+//   realEnd   — where the actual data ends; meaningful for leaf runs only.
+//               realEnd < blockEnd only for an in-place non-W-aligned leaf run,
+//               whose short final block the leaf kernel completes with MAX lanes.
+//               A child stream's realEnd stays at its buffer capacity (set by
+//               initialize; attachChild republishes only blockEnd/exhausted) and
+//               is never read.
 //   exhausted — whether the producing CHILD finished (internal nodes only; raw
 //               runs have no producer).
 template <class D>

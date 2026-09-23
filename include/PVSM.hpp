@@ -72,7 +72,7 @@ namespace PVSM {
                 const auto run = runs[blk][b];
                 spans[blk] = { run.data(), run.data() + run.size() };
             }
-            ms::merge(d, std::move(spans),          // default flags = cached + capped
+            ms::merge(d, std::move(spans),          // the cached + capped merge (exactly the bucket's items)
                       out + offsets[b]);
         });
     }

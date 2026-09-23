@@ -96,7 +96,7 @@ namespace VMM {
         const std::size_t total = totalItems(runs);
         std::vector<T> out(total);
         if (total == 0) return out;
-        ms::merge(d, detail::toRunSpans(runs), out.data());  // default flags = cached + capped (exactly `total`)
+        ms::merge(d, detail::toRunSpans(runs), out.data());  // the cached + capped merge (exactly `total` items)
         return out;
     }
 
@@ -108,7 +108,7 @@ namespace VMM {
         namespace ms = hwy::HWY_NAMESPACE::vmm::detail;
         const detail::Tag<T> d;
         if (totalItems(runs) == 0) return;
-        ms::merge(d, detail::toRunSpans(runs), output);  // default flags = cached + capped (exactly `total`)
+        ms::merge(d, detail::toRunSpans(runs), output);  // the cached + capped merge (exactly `total` items)
     }
 
     // Streaming multiway merge. Wraps the impl's MergeStream so the merged

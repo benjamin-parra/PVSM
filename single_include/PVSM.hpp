@@ -74,7 +74,7 @@
 // ============================================================================
 //  RSwap — bitonic in-register compare-exchange primitives
 // ============================================================================
-// Exposes RSwap, RSwapAD, and BitonicMerge.
+// Exposes HalfCleaner, BitonicMerge, RSwap, and RSwapAD.
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy { namespace HWY_NAMESPACE { namespace vmm::detail {
@@ -175,6 +175,9 @@ namespace hwy { namespace HWY_NAMESPACE { namespace vmm::detail {
         }
     }
 
+    // RSwap — the reference ascending/ascending form: reverse r2, Min/Max, then two
+    // ascending BitonicMerges. No kernel instantiates it; the merge kernels use
+    // RSwapAD (below), which keeps the carry descending and skips the Reverse.
     template <typename Vec>
     HWY_INLINE void RSwap(Vec& r1, Vec& r2) {
         // Step 1: inter-register stride (REG_SIZE)
@@ -237,7 +240,9 @@ namespace kernel {
 namespace way8 {
 
 // Branchy head routing — semantics identical to kernel::routeHeads (loadFrom ->
-// smaller head, ties keep loadFrom), but a real `if` so it stays a DATA BRANCH.
+// smaller head, ties swap: loadFrom yields on `*opposite <= *loadFrom`; either
+// choice is valid — the merge is not stable), but a real `if` so it stays a
+// DATA BRANCH.
 // It keeps that shape because its callers sit inside the no-if-conversion pin;
 // this leaf header needs (and wants) no pin of its own.
 template <class T>
@@ -313,9 +318,12 @@ enum class Sink { Batch, Stream };
 //              W-blocks and the drained-checks compare == against it. For a leaf
 //              run this is the W-rounded (padded) end; for a child stream, the
 //              child's batch fill end.
-//   realEnd   — where the actual data ends. realEnd < blockEnd only for an
-//               in-place non-W-aligned leaf run, whose short final block the leaf
-//               kernel completes with MAX lanes.
+//   realEnd   — where the actual data ends; meaningful for leaf runs only.
+//               realEnd < blockEnd only for an in-place non-W-aligned leaf run,
+//               whose short final block the leaf kernel completes with MAX lanes.
+//               A child stream's realEnd stays at its buffer capacity (set by
+//               initialize; attachChild republishes only blockEnd/exhausted) and
+//               is never read.
 //   exhausted — whether the producing CHILD finished (internal nodes only; raw
 //               runs have no producer).
 template <class D>
@@ -473,8 +481,9 @@ HWY_INLINE void storeCarryRoot(D d, hn::VFromD<D> carry, hn::TFromD<D>* out,
 }
 
 // Branchless head routing (the cmov pointer advance of Algorithm 2): point
-// `loadFrom` at the smaller current head, `opposite` at the larger; ties keep
-// loadFrom. Written as a data-flow xor-mask ON PURPOSE: the TU-wide
+// `loadFrom` at the smaller current head, `opposite` at the larger; ties swap
+// (loadFrom yields on `*opposite <= *loadFrom`; either choice is valid — the
+// merge is not stable). Written as a data-flow xor-mask ON PURPOSE: the TU-wide
 // no-if-conversion pin would leave a `?:` here as a ~50/50 data branch
 // (measured: ~2.3x branch mispredicts, saturating bad-speculation on deep
 // trees); pure dataflow folds to cmov regardless of the pin.
@@ -770,9 +779,15 @@ HWY_INLINE hn::TFromD<D>* mergeCore(
     return out;
 }
 
-// Leaf pair merge: two raw runs -> the pair's L1 buffer (m.out, fill end
-// m.outEnd). Early-out when the buffer is already full or the pair is exhausted
-// (registers untouched).
+// Leaf pair merge: two raw runs -> the pair's L1 buffer, rewritten from its
+// FIXED start m.out (the join consumed the previous batch) up to m.outEnd,
+// which stays at capacity until the final carry flush pulls it in to the real
+// fill end and sets m.exhausted. Early-out once exhausted (registers
+// untouched): re-entering would flush the carry a second time. m.out ==
+// m.outEnd means an EMPTY window, not a full buffer; since the flush leaves
+// outEnd >= m.out + W and the buffer is >= W items (Tree::build), it never
+// holds on entry — kept only because dropping it perturbs codegen
+// (asm_gate: CHANGED); mergeCore's own room guards make it a no-op anyway.
 template <bool mask = false, class D>
 HWY_INLINE void mergeRunsToBatch(D d, Merger<D>& m,
                                     const InputStream<D>& a,
@@ -2229,7 +2244,7 @@ namespace VMM {
         const std::size_t total = totalItems(runs);
         std::vector<T> out(total);
         if (total == 0) return out;
-        ms::merge(d, detail::toRunSpans(runs), out.data());  // default flags = cached + capped (exactly `total`)
+        ms::merge(d, detail::toRunSpans(runs), out.data());  // the cached + capped merge (exactly `total` items)
         return out;
     }
 
@@ -2241,7 +2256,7 @@ namespace VMM {
         namespace ms = hwy::HWY_NAMESPACE::vmm::detail;
         const detail::Tag<T> d;
         if (totalItems(runs) == 0) return;
-        ms::merge(d, detail::toRunSpans(runs), output);  // default flags = cached + capped (exactly `total`)
+        ms::merge(d, detail::toRunSpans(runs), output);  // the cached + capped merge (exactly `total` items)
     }
 
     // Streaming multiway merge. Wraps the impl's MergeStream so the merged
@@ -3174,7 +3189,7 @@ namespace PVSM {
                 const auto run = runs[blk][b];
                 spans[blk] = { run.data(), run.data() + run.size() };
             }
-            ms::merge(d, std::move(spans),          // default flags = cached + capped
+            ms::merge(d, std::move(spans),          // the cached + capped merge (exactly the bucket's items)
                       out + offsets[b]);
         });
     }

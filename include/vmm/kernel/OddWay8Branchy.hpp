@@ -20,7 +20,9 @@ namespace kernel {
 namespace way8 {
 
 // Branchy head routing — semantics identical to kernel::routeHeads (loadFrom ->
-// smaller head, ties keep loadFrom), but a real `if` so it stays a DATA BRANCH.
+// smaller head, ties swap: loadFrom yields on `*opposite <= *loadFrom`; either
+// choice is valid — the merge is not stable), but a real `if` so it stays a
+// DATA BRANCH.
 // It keeps that shape because its callers sit inside the no-if-conversion pin;
 // this leaf header needs (and wants) no pin of its own.
 template <class T>
