@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
-project(pvsm CXX)
+project(PVSM VERSION 0.1.0 LANGUAGES CXX)
+
+# The headers carry the version too (include/pvsm/Version.hpp): keep them in step.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/include/pvsm/Version.hpp _pvsm_version
+     REGEX "^#define PVSM_VERSION_STRING ")
+if(NOT _pvsm_version MATCHES "\"${PROJECT_VERSION}\"")
+  message(FATAL_ERROR "project(PVSM VERSION ${PROJECT_VERSION}) != ${_pvsm_version}")
+endif()
 
 # ---------------------------------------------------------------------------
 # pvsm — header-only C++23 SIMD sample-sort + multiway-merge library.

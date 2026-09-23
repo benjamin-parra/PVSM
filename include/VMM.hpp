@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pvsm/Version.hpp"
+
 #include <algorithm>
 #include <array>
 #include <bit>

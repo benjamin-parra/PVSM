@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pvsm/Version.hpp"
 #include "VMM.hpp"
 
 #include "pvsm/Hardware.hpp"
