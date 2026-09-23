@@ -19,7 +19,9 @@
 //   sameSpan — pairs share the SAME span (the same pointer passed twice)
 //   heap     — the glibc layout of a failing trial from the audit (K=8, W=8)
 // Run lengths mix empty, sub-W, exactly-W, short tails (> W, not a multiple of
-// W) and whole-block multiples. Every trial checks three public entry points:
+// W) and whole-block multiples, for K in {2,3,4,8,16,17,33,64,100,128,256}: full
+// and partial trees up to WAY 256 and DualTrees (8 -> WAY 4 halves, 17 -> WAY 16,
+// 100/128 -> WAY 64). Every trial checks three public entry points:
 // VMM::merge into a caller buffer (plus a canary past total), the allocating
 // VMM::merge, and VMM::Stream pulled in odd-sized chunks — against std::sort.
 //
@@ -189,7 +191,7 @@ template <class T>
 static void runType(const char* tn, size_t trials) {
     const size_t W = hn::Lanes(hn::ScalableTag<T>());
     const T canary = std::numeric_limits<T>::max() / T(3);
-    for (size_t K : {2, 3, 4, 8, 16, 17, 64, 256}) {
+    for (size_t K : {2, 3, 4, 8, 16, 17, 33, 64, 100, 128, 256}) {
         for (int L = 0; L < NLayouts; ++L) {
             std::mt19937_64 rng(0x4E31u * 1000003u + K * 131u + L);   // fixed per (K, layout)
             long long fails = 0, done = 0;

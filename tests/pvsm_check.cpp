@@ -2,9 +2,12 @@
 // (PVSM.hpp / VMM.hpp). Replaces the old capcheck.cpp (which poked the impl kernel
 // directly). Two layers, all on uint32_t:
 //
-//   LAYER A — merge correctness (the sharp test). For many run-counts K and run
-//     SHAPES (balanced / tiny / skew / empty-mix / all-equal) at totals landing on
-//     W-alignment edges, build K independently-sorted runs in a backing buffer and:
+//   LAYER A — merge correctness (the sharp test). For run-counts K in
+//     {1,2,3,5,8,16,17,33,64,65,100,128,200,256} — full WAY 4/16/64/256 trees,
+//     partial ones (e.g. 33 -> WAY 64, 200 -> WAY 256) and DualTrees (e.g. 17 ->
+//     WAY 16 halves, 65/100/128 -> WAY 64 halves) — and run SHAPES (balanced / tiny /
+//     skew / empty-mix / all-equal) at totals landing on W-alignment edges, build
+//     K independently-sorted runs in a backing buffer and:
 //       (1) VMM::merge into a dest whose tail past `total` holds a CANARY; verify the
 //           prefix == std::sort(concatenation) AND the canary tail is INTACT (zero
 //           overshoot — VMM::merge is the capped path, must not write past total).
@@ -190,7 +193,7 @@ static std::vector<std::size_t> emptymix(std::size_t K, std::size_t each) {
 static void layerA() {
     std::printf("== LAYER A: VMM merge correctness + zero-overshoot canary (W=%zu) ==\n", W);
     const long long before = g_fail;
-    const std::size_t Ks[] = {1, 2, 3, 5, 8, 16, 64, 256};
+    const std::size_t Ks[] = {1, 2, 3, 5, 8, 16, 17, 33, 64, 65, 100, 128, 200, 256};
     std::uint64_t seed = 0x9E3779B9u;
 
     for (std::size_t K : Ks) {

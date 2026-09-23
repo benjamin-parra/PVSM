@@ -1,6 +1,7 @@
 # tests/ — correctness harness for the public PVSM/VMM API.
 #
-#   pvsm_check       — VMM merge zero-overshoot canary + PVSM::sort end-to-end vs
+#   pvsm_check       — VMM merge zero-overshoot canary (K 1..256: full and
+#                      partial trees, DualTrees) + PVSM::sort end-to-end vs
 #                      std::sort. Exits nonzero on failure; "TOTAL: N pass, M fail".
 #   n1_layout        — N1: VMM::merge vs std::sort over adversarial run memory
 #                      layouts (B-below-A leaf pairs, packed/random orders).
@@ -45,7 +46,8 @@ add_test(NAME pivot_robustness COMMAND pivot_robustness)
 # n1_layout — N1 regression: VMM::merge over runs in adversarial MEMORY LAYOUTS
 # (a leaf pair's second run placed just below its first, packed/descending/random
 # address orders, the same span twice) vs std::sort, for f32/f64/i32/u64 and
-# K in {2..256}. Also pins sizeof(Merger<D>). "TOTAL: N pass, M fail".
+# K in {2,3,4,8,16,17,33,64,100,128,256} (full and partial trees, DualTrees with
+# WAY 16/64 halves). Also pins sizeof(Merger<D>). "TOTAL: N pass, M fail".
 add_executable(n1_layout n1_layout.cpp)
 
 target_compile_options(n1_layout PRIVATE -O3 -march=native -fpermissive -w)
