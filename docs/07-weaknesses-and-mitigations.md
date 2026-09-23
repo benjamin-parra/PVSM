@@ -95,4 +95,7 @@ no default parallel scheme, its own paper already measures the trivial pool's pl
 parallel sort -- everywhere. The strategy question is answered by the paper's numbers plus
 PVSM's absolute-throughput win; see [[08-results]], [[06-why-this-design]].)
 
+The release-level known limitations (MSVC, NaN, stability, the `sort<512>` stack) are
+listed in `CHANGELOG.md`.
+
 Related: [[06-why-this-design]], [[05-choosing-B]], [[merge-alternatives]], [[08-results]].

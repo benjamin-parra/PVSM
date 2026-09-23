@@ -16,6 +16,8 @@ Which header holds what. Concept notes link here; this links back to the files.
 | the four phase function objects (block-sort / pivots / partition / bucket-offsets) + `Count<B>` + `baseSort` | `include/pvsm/Phases.hpp` |
 | cache topology from the OS (L3 size/sharers/instances, L1d) | `include/pvsm/Hardware.hpp` |
 | `u8`/`i8` counting-sort base case | `include/pvsm/CountingSort.hpp` |
+| every OpenMP pragma and call (`parallelFor`, thread count, pool warm-up) | `include/pvsm/Parallel.hpp` |
+| `PVSM_VERSION_*` | `include/pvsm/Version.hpp` |
 
 ## Merge -- `VMM` (`include/`, `include/vmm/`)
 
@@ -23,7 +25,8 @@ Which header holds what. Concept notes link here; this links back to the files.
 |---------|------|
 | public API (`Runs`, `merge`, `Stream`) | `include/VMM.hpp` |
 | **kernel/** — SIMD merge machinery | |
-| SIMD 2-block primitive (`RSwap` / `RSwapAD` / bitonic) | `include/vmm/kernel/RSwap.hpp` |
+| the GCC no-if-conversion pin (`PVSM_NO_IF_CONVERSION_BEGIN/END`) | `include/vmm/kernel/NoIfConversion.hpp` |
+| SIMD 2-block primitive (`RSwap` / `RSwapAD` / `BitonicMerge` / `HalfCleaner`) | `include/vmm/kernel/RSwap.hpp` |
 | `RunSpan`, the two-state exhaust bool, the `Source`/`Sink` enums, `InputStream`, `Merger` | `include/vmm/kernel/Types.hpp` |
 | leaf load / store / route helpers (`kernel::`) | `include/vmm/kernel/LeafOps.hpp` |
 | the merge kernels (`mergeCore`, `mergeRunsToBatch`, `mergeStreamsToBatch`, `mergeToStream`) | `include/vmm/kernel/MergeCore.hpp` |

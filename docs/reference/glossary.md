@@ -5,7 +5,7 @@ tags: [reference]
 
 # Glossary
 
-The standardized one-letter names (`B`, `n`, `T`, `W`) show up everywhere; longer
+The standardized one-letter names (`B`, `n`, `p`, `T`, `W`) show up everywhere; longer
 ideas get full names.
 
 ## One-letter names
@@ -13,6 +13,7 @@ ideas get full names.
 - **B** -- bucket count (a power of two). The width of the parallel split. How it is
   chosen: [[05-choosing-B]].
 - **n** -- number of elements to sort.
+- **p** -- the thread count the sort runs with (`Profile::threads`, the OpenMP team).
 - **T** -- the key type (any trivial numeric: `u8`/`i8`..`u64`/`i64`, `f32`/`f64`),
   deduced from the pointer.
 - **W** -- SIMD lanes for `T` on this target (e.g. 16 for `u32` on AVX-512). Runs are

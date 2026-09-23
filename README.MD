@@ -1,5 +1,8 @@
 # PVSM — Parallel Vectorized Sample-Merge
 
+**Version 0.1.0** (`PVSM_VERSION_STRING`) — see [CHANGELOG.md](CHANGELOG.md) for the
+changes and the known limitations.
+
 Header-only C++23 library for high-throughput sorting on multi-core SIMD CPUs.
 It pairs a **parallel sample sort** (`PVSM::sort`) with a **vectorized multiway
 merge** (`VMM`), built on [Highway](https://github.com/google/highway) (portable
@@ -77,7 +80,9 @@ std::cout << p << '\n';                        // every field with its origin
 
 `T` deduces from the arguments — no explicit template parameter needed at the call
 site. Supported key types: `u8/i8` (counting-sort base case) through `u64/i64`,
-`f32/f64`.
+`f32/f64`. Floats may hold ±inf; NaN is not supported. The sort is not stable, and
+`sort<B>` keeps `B x B` tables on the caller's stack (~8.4 MB for `sort<512, int64_t>`;
+the auto entry stops at 256) — details in [docs/reference/api.md](docs/reference/api.md).
 
 ## Repository layout
 
@@ -85,12 +90,14 @@ site. Supported key types: `u8/i8` (counting-sort base case) through `u64/i64`,
 include/                 split source (canonical, header-only)
   PVSM.hpp  VMM.hpp       public umbrella headers
   vmm/                    the multiway merge (VMM), grouped by responsibility:
-    kernel/               SIMD merge machinery — RSwap, OddWay8Branchy, Types,
-                          LeafOps, MergeCore, Merge2Way
-    tree/                 the K-way merge tree — Merge4WayNode, Tree, Odd
-    Entry.hpp            public merge entry points / run-count dispatch
-  pvsm/                   the sample-sort phases (Hardware, CountingSort, Phases);
-                          the driver lives in PVSM.hpp
+    kernel/               SIMD merge machinery — NoIfConversion (the GCC pin), RSwap,
+                          OddWay8Branchy, Types, LeafOps, MergeCore
+    tree/                 the K-way merge tree — MergerNode (state), RefillProtocol,
+                          Tree, DualTree
+    Entry.hpp             merge / MergeStream entry points, run-count dispatch
+  pvsm/                   the sort: Version, Hardware (OS cache topology), Parallel
+                          (OpenMP), Profile (Config/Profile/init, the auto-B rule),
+                          CountingSort, Phases; the driver lives in PVSM.hpp
 single_include/          GENERATED single-file amalgamations: PVSM.hpp, VMM.hpp
 tools/                   dev tools: amalgamate.py (regenerate single_include),
                          check_equiv.sh, the codegen gate (asm_gate.sh + gate_probe.cpp)
@@ -190,10 +197,15 @@ PVSM::sort<64>(in, out, n);     // 64 buckets
 
 ## Correctness & benchmark
 
-- `pvsm_check` (in `tests/`) is the regression suite: it canary-checks every
-  `VMM::merge` for zero overshoot, compares `VMM::merge`/`StreamW`/`PVSM::sort`
-  against `std::sort` for many run/bucket shapes and sizes (1- and 8-thread), and
-  is AddressSanitizer-clean.
+`ctest` runs five suites (in `tests/`), each printing `TOTAL: N pass, M fail`:
+
+- `pvsm_check` — canary-checks every `VMM::merge` for zero overshoot and compares
+  `VMM::merge`/`StreamW`/`PVSM::sort` against `std::sort` for many run/bucket shapes
+  and sizes (1- and 8-thread); AddressSanitizer-clean.
+- `n1_layout` — `VMM::merge`/`Stream` over runs in adversarial memory layouts.
+- `pivot_robustness` — partition balance on skewed / low-cardinality / sorted input.
+- `inf_check` — ±inf keys through `PVSM::sort` and `VMM::merge`.
+- `profile_check` — `Config`/`Profile`/`init`, the auto-B rule, the explicit defaults.
 - `pvsm_bench` (in `tools/`) is the minimal `PVSM::sort<B>` timer the G2 performance
   gate (`tools/g2_bench.sh`) runs. Comparisons against other sorters, and all
   published results, live in the pvsm-bench repository.

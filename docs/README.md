@@ -32,6 +32,11 @@ you need. (The dev/process notes -- the "why" and the development history -- liv
 - [[build-and-layout]] -- split headers vs `single_include`, and the equivalence gate
 - [[test-machines]] -- the benchmark platforms, by specification
 
+## Changes and known limitations
+
+`CHANGELOG.md` (repository root): what changed in each version, and the known
+limitations (MSVC, NaN, stability, the `sort<512>` stack, heavy duplicates).
+
 ## The two namespaces
 
 - `PVSM` -- the parallel sort. Start at [[03-how-the-sort-works]].

@@ -106,5 +106,16 @@ const Profile& init(Config config = {});
 - A pinned `buckets` of 1 means no merge; anything else rounds up to a power of two, at
   most 256. `l3Instances`, `l3TotalBytes` and `l1dBytes` are informational.
 
+## Version
+
+```cpp
+PVSM_VERSION_MAJOR  PVSM_VERSION_MINOR  PVSM_VERSION_PATCH   // 0 1 0
+PVSM_VERSION_STRING                                         // "0.1.0"
+```
+
+Defined by both `PVSM.hpp` and `VMM.hpp` (`include/pvsm/Version.hpp`). While the major
+version is 0 the API may change between minor versions; see `CHANGELOG.md` for the
+changes and the known limitations.
+
 Where each piece lives: [[source-map]]. How it explains itself: [[03-how-the-sort-works]],
 [[04-how-the-merge-works]].

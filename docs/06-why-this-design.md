@@ -140,8 +140,10 @@ tree), a state-of-the-art merge design published in Arman & Loguinov, VLDB 2022.
 **Ours:**
 
 - **`RSwapAD`** -- a descending-carry variant of `rswap` whose lane permutations are
-  generated **at compile time** from index arithmetic, so it auto-scales to the
-  target's SIMD width and picks up new vector ISAs with no hand-written shuffle tables.
+  generated from index arithmetic on the lane count (one `HalfCleaner` step, driven
+  **at compile time** over the strides on fixed-width targets and by a runtime loop
+  over `Lanes(d)` on SVE/RVV), so it auto-scales to the target's SIMD width and picks
+  up new vector ISAs with no hand-written shuffle tables.
   Holding the carry reversed is what lets each merger persist only the carry (next
   bullet) and skip a per-iteration reverse. The compile-time-permutation form was
   settled by ASM/codegen inspection; a wall-clock A/B against a plain ascending-carry

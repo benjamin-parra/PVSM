@@ -16,11 +16,11 @@ PVSM::sort(in, out, n);       // auto: B chosen for you
 
 ## The intuition first
 
-`B` is parallelism first: with `T` threads, `B >= T` gives every thread a block to sort
-and a bucket to merge. Two effects decide how far past `T` to go:
+`B` is parallelism first: with `p` threads, `B >= p` gives every thread a block to sort
+and a bucket to merge. Two effects decide how far past `p` to go:
 
-1. **Balance.** The block sort is a static schedule of `B` blocks over `T` threads. If
-   `T` does not divide `B` (B is a power of two, T often is not: 6, 12, 24, 48...), some
+1. **Balance.** The block sort is a static schedule of `B` blocks over `p` threads. If
+   `p` does not divide `B` (B is a power of two, p often is not: 6, 12, 24, 48...), some
    threads sort one block more than others: 8 blocks on 6 threads is two rounds for two
    threads, one for the rest. Measured: 29-62% slower than a balanced `B`.
 2. **Cache-resident blocks.** Once the threads together are bandwidth-bound, smaller
@@ -29,37 +29,38 @@ and a bucket to merge. Two effects decide how far past `T` to go:
    desktop. With one or two threads memory is not the bottleneck and bigger blocks
    (a cheaper, narrower merge) win; with one thread any merge is pure extra work.
 
-So the auto rule is (`T` = `Profile::threads`, the OpenMP thread count; `s` = `sizeof(T)`):
+So the auto rule is (`p` = `Profile::threads`, the OpenMP thread count; `s` =
+`sizeof(T)`, `T` the key type):
 
 | case | B |
 |---|---|
-| `T == 1` | **1** -- no merge: base sort (VQSort) in place + one copy to `out` |
-| `T >= 2` | smallest power of two `>= max(4, T)` with rounds within 1/8 of even: `ceil(B/T)*T <= 9/8 B` (T=6 -> 16, T=12 -> 32) |
-| `T >= 3` | at least $\lceil n \cdot s \,/\, (2 \cdot \text{L3} / \min(T, P_{L3})) \rceil$ |
+| `p == 1` | **1** -- no merge: base sort (VQSort) in place + one copy to `out` |
+| `p >= 2` | smallest power of two `>= max(4, p)` with rounds within 1/8 of even: `ceil(B/p)*p <= 9/8 B` (p=6 -> 16, p=12 -> 32) |
+| `p >= 3` | at least $\lceil n \cdot s \,/\, (2 \cdot \text{L3} / \min(p, P_{L3})) \rceil$ |
 
 rounded up to a power of two, capped at `MAX_AUTO_BUCKETS = 256` (an explicit
 `sort<512, int64_t>` needs ~8.4 MB of the caller's stack). `L3` is one L3 instance and
 $P_{L3}$ the logical processors sharing it (`Profile::l3Bytes`, `Profile::l3Sharers`,
 read from the OS: Linux sysfs, Windows `GetLogicalProcessorInformationEx`, macOS
 `sysctl`; a machine without L3 uses its L2); with `OMP_PROC_BIND=close` the first
-`min(T, P_L3)` threads share one L3. Every input can be pinned through `PVSM::init`
+`min(p, P_L3)` threads share one L3. Every input can be pinned through `PVSM::init`
 or a `PVSM_*` environment variable, and falls back to an explicit default when the OS
-reports nothing (L3 8 MiB, $P_{L3}$ = `T`) -- see [[api]]. There is no memory-channel
+reports nothing (L3 8 MiB, $P_{L3}$ = `p`) -- see [[api]]. There is no memory-channel
 input: the per-thread L3 share explained the optimum on 2-, 8- and 12-channel machines
 alike.
 
 ## Where the rule comes from
 
-Full sweeps (the `oracle` tool of the pvsm-bench repository, sort-only, best-of-5) of `B` from `T/2` to `8T` (and
+Full sweeps (the `oracle` tool of the pvsm-bench repository, sort-only, best-of-5) of `B` from `p/2` to `8p` (and
 more where needed) for int32/int64 at `n` = 2^24, 2^26, 2^28 on a 6c/12t 2-channel Zen3
-desktop (T = 1, 2, 3, 4, 6, 12), a 32-core 8-channel Zen3 (T = 1, 8, 12, 16, 24, 32) and
-a 64-core 12-channel Zen4 (T = 1, 16, 24, 32, 48, 64). The full tables are in
+desktop (p = 1, 2, 3, 4, 6, 12), a 32-core 8-channel Zen3 (p = 1, 8, 12, 16, 24, 32) and
+a 64-core 12-channel Zen4 (p = 1, 16, 24, 32, 48, 64). The full tables are in
 pvsm-bench (`probe_results/A-REPORT.md`). Worst loss of the rule against the per-point best
 `B`: 8.4% (desktop), 4.8%, 1.5%; the previous `l3Total / share` rule lost up to 60%.
 
-The earlier belief that a few-channel machine wants `B = T` did not survive the sweep:
-on the 2-channel desktop `B = T` loses 22-67% at T = 3, 6, 12 (balance) and up to 15% at
-T = 4 (cache), and the best block size follows the per-thread L3 share exactly as on
+The earlier belief that a few-channel machine wants `B = p` did not survive the sweep:
+on the 2-channel desktop `B = p` loses 22-67% at p = 3, 6, 12 (balance) and up to 15% at
+p = 4 (cache), and the best block size follows the per-thread L3 share exactly as on
 the servers.
 
 ## Practical guidance

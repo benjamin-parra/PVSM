@@ -45,6 +45,19 @@ PVSM::sort<64>(in, out.data(), n);   // 64 buckets
 
 When to set `B` by hand: see [[05-choosing-B]]. The default is auto.
 
+## Configure (optional)
+
+The auto `B` reads a `PVSM::Profile` -- thread count and L3 topology -- resolved once,
+either by the first auto sort or explicitly (which also starts the OpenMP pool):
+
+```cpp
+const PVSM::Profile& p = PVSM::init();              // detect; print it to see every input
+PVSM::init({.threads = 8, .force = true});          // pin fields; PVSM_THREADS=8 works too
+std::size_t B = p.bucketsFor<std::uint32_t>(n);     // the B the auto sort will use
+```
+
+Fields and environment variables: [[api]].
+
 ## Merge already-sorted runs
 
 ```cpp

@@ -47,6 +47,8 @@ cmake --build build -j
 ```
 
 - Built executables land in `bin/` (gitignored).
+- `project(PVSM VERSION ...)` must match `PVSM_VERSION_STRING` in
+  `include/pvsm/Version.hpp`; configuring fails otherwise.
 - Runtime configuration (thread count, pinned `B`, cache sizes) goes through
   `PVSM::init` or the `PVSM_*` environment variables, not the build ([[api]]).
 - `pvsm_bench` (`tools/pvsm_bench.cpp`) only times `PVSM::sort<B>` for the G2 gate
