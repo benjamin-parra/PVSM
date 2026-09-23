@@ -136,6 +136,20 @@ cmake --build build -j
 Executables land in `bin/` (gitignored). The header-only `pvsm` INTERFACE target
 carries the `include/` path for consumers.
 
+### Compilers
+
+- **Linux:** GCC ≥ 13 and Clang (`-std=c++23 -fopenmp`). The test suite passes with
+  g++ 16.2 and clang 22 on x86-64; g++ 13.3 builds it; aarch64 (NEON, SVE) and riscv64
+  (RVV) cross-compile.
+- **Windows: clang-cl** (MSVC ABI) against a Highway built with clang-cl, with
+  `/std:c++20 -openmp` — verified by cross-compiling and running the sort under Wine.
+  `/std:c++latest` currently fails with the MSVC STL for the reason below.
+- **MSVC (cl.exe) is not supported.** Its STL instantiates `std::span<MergerNode>`
+  while `MergerNode` is still incomplete (a node holds a span of its own children),
+  which does not compile; and in optimized cl.exe builds Highway compiles VQSort
+  without its vector paths (`VQSORT_COMPILER_COMPATIBLE = 0`, a HeapSort fallback),
+  so the block sort would lose its base case anyway. Use clang-cl.
+
 ## Bucket count
 
 `PVSM::sort(in, out, n)` (auto) picks the bucket count `B` from `n`, the thread

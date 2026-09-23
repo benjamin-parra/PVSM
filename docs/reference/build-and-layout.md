@@ -52,4 +52,24 @@ cmake --build build -j
 - `pvsm_bench` (`tools/pvsm_bench.cpp`) only times `PVSM::sort<B>` for the G2 gate
   (`tools/g2_bench.sh`). Benchmarks against other sorters live in pvsm-bench.
 
+## Compilers and platforms
+
+| toolchain | status |
+|---|---|
+| GCC >= 13, Clang (Linux x86-64) | supported; test suite passes with g++ 16.2 and clang 22; g++ 13.3 builds it |
+| aarch64 (NEON, SVE) / riscv64 (RVV) | cross-compiles (`-fsyntax-only` with g++ and clang); not run on hardware |
+| clang-cl (Windows, MSVC ABI) | supported with `/std:c++20 -openmp` and a Highway built with clang-cl; cross-compiled with xwin and run under Wine (sort + cache detection correct) |
+| clang-cl `/std:c++latest` | fails today: the MSVC STL instantiates `std::span<MergerNode>` with an incomplete type (below) |
+| MSVC `cl.exe` | **not supported** |
+| MinGW-w64 g++ | used before on Windows (AVX-512 needs `-Wa,-muse-unaligned-vector-move`, [[test-machines]]); not re-tested for 0.1.0 |
+
+**Why not cl.exe.** `MergerNode` holds `std::span<MergerNode> children` (its four children
+in the tree's node pool), a member whose element type is the class being defined. The
+libstdc++ and libc++ spans accept that; the MSVC STL instantiates iterator arithmetic on
+the incomplete type and fails to compile. Independently, in optimized cl.exe builds
+Highway disables VQSort's vector paths (`VQSORT_COMPILER_COMPATIBLE = 0` in
+`hwy/contrib/sort/shared-inl.h`), so `hwy::VQSort` -- the block sort's base case -- would
+run a HeapSort. The code is not changed to accommodate cl.exe; clang-cl is the Windows
+path.
+
 Reference: [[source-map]] and [[api]].
