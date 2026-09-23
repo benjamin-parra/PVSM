@@ -9,6 +9,7 @@
 #                      inputs, plus end-to-end permutation correctness. Exits
 #                      nonzero only on a correctness failure (imbalance is reported).
 #   inf_check        — ±inf keys (f32/f64) through PVSM::sort and VMM::merge.
+#   profile_check    — PVSM::Config / Profile / init (origins, defaults, auto B).
 #
 # Includes resolve through the `pvsm` INTERFACE target (its INTERFACE include dir
 # is the repo's include/, which carries the split include/pvsm + include/vmm).
@@ -64,3 +65,17 @@ target_link_libraries(inf_check PRIVATE
   OpenMP::OpenMP_CXX Threads::Threads atomic)
 
 add_test(NAME inf_check COMMAND inf_check)
+
+# profile_check — PVSM::Config / Profile / init: lazy resolution, idempotence and
+# force, given > env > detected > default origins, explicit defaults when the OS
+# reports nothing, the auto-B rule on fixed profiles, a pinned B, printing.
+add_executable(profile_check profile_check.cpp)
+
+target_compile_options(profile_check PRIVATE -O3 -march=native -fpermissive -w)
+
+target_link_libraries(profile_check PRIVATE
+  pvsm
+  ${HWY_CONTRIB_LIB} ${HWY_LIB}
+  OpenMP::OpenMP_CXX Threads::Threads atomic)
+
+add_test(NAME profile_check COMMAND profile_check)
