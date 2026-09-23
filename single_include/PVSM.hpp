@@ -2659,14 +2659,15 @@ namespace PVSM { namespace detail {
     inline constexpr std::size_t MAX_AUTO_BUCKETS = 256;
 
     // Bucket count for the auto entry (B is parallelism; oversplitting only pays when
-    // it keeps the per-thread block sort cache-resident). Measured on a 2-ch 6c/12t
-    // Zen3, a 32-core 8-ch Zen3 and a 64-core 12-ch Zen4 (full B sweeps):
+    // it keeps the per-thread block sort cache-resident); p = Profile::threads, T the
+    // key type. Measured on a 2-ch 6c/12t Zen3, a 32-core 8-ch Zen3 and a 64-core
+    // 12-ch Zen4 (full B sweeps):
     //   * 1 thread: 1 — no merge (base sort + copy was 10-27% faster than any B >= 2).
-    //   * Balance: the block sort is a static schedule of B blocks over T threads, so B
-    //     is the smallest power of two >= max(4, T) whose rounds are within 1/8 of even
-    //     (T=6 -> 16, T=12 -> 32; B = 8 blocks on 6 threads cost 29-62%).
-    //   * T > 2: blocks of ~2x a thread's share of its L3 — share = L3 / (threads on
-    //     that L3), threads = min(T, logical processors per L3) — never fewer buckets
+    //   * Balance: the block sort is a static schedule of B blocks over p threads, so B
+    //     is the smallest power of two >= max(4, p) whose rounds are within 1/8 of even
+    //     (p=6 -> 16, p=12 -> 32; B = 8 blocks on 6 threads cost 29-62%).
+    //   * p > 2: blocks of ~2x a thread's share of its L3 — share = L3 / (threads on
+    //     that L3), threads = min(p, logical processors per L3) — never fewer buckets
     //     than the balance term. Two threads do not saturate memory: bigger blocks win.
     // Worst loss vs the per-point best B: 8.4% / 4.8% / 1.5% on the three machines. No
     // memory-channel input: the per-thread L3 share already captures it. Returns the
