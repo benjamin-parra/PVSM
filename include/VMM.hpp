@@ -4,7 +4,6 @@
 #include <array>
 #include <bit>
 #include <cassert>
-#include <cpuinfo.h>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>

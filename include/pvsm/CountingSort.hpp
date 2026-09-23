@@ -16,16 +16,16 @@ namespace PVSM { namespace internal {
     // latency that is the measured bottleneck (store-port bound, not bandwidth).
     // width = 16 is the measured optimum on tested x86 — the depth that saturates
     // that latency; more only adds L1 pressure and regresses sharply. It is a
-    // measured constant, not a cache-size formula (the driver is latency, which
-    // cpuinfo cannot report); cpuinfo only asserts the partials stay L1d-resident.
-    // Re-run the pipeline-width sweep when targeting a new microarchitecture.
+    // measured constant, not a cache-size formula (the driver is latency, which no
+    // cache query reports); the 16 KiB of partials stay well inside any L1d we
+    // target (>= 32 KiB). Re-run the pipeline-width sweep when targeting a new
+    // microarchitecture.
     template <typename T>
     HWY_INLINE void countingSort1B(T* HWY_RESTRICT p, std::size_t n) {
         static_assert(sizeof(T) == 1, "countingSort1B: 1-byte keys only");
 
         constexpr std::size_t width = 16;
         using Histogram = std::array<std::uint32_t, 256>;
-        assert(width * sizeof(Histogram) <= l1dBytes() && "partials must stay L1d-resident");
 
         std::array<Histogram, width> partial{};
         const auto* in = reinterpret_cast<const std::uint8_t*>(p);

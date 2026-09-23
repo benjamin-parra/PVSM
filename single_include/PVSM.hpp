@@ -9,7 +9,6 @@
 #include <array>
 #include <bit>
 #include <cassert>
-#include <cpuinfo.h>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -2190,86 +2189,521 @@ namespace VMM {
 
 
 // ============================================================================
-//  Hardware — cache-size getters (cpuinfo, probed once)
+//  Hardware — cache topology read from the OS (static, detected once)
 // ============================================================================
-// Hardware getters: cache sizes for the running CPU, probed once via
-// pytorch/cpuinfo — one call, no per-OS code. Required dependency: install with
-// `pacman -S cpuinfo` (Arch/MSYS2), apt, or vcpkg; CMake links it.
+// What the auto bucket count needs from the machine: the size of one last-level
+// cache instance, how many logical processors share it, how many instances there
+// are, and the L1d size. Read once from the OS — no CPUID tables, no probes, no
+// timing, no dependency:
+//   Linux (x86, Arm, ...)  /sys/devices/system/cpu/cpu*/cache/index*/
+//                          {level,type,size,shared_cpu_list}
+//   Windows                GetLogicalProcessorInformationEx(RelationCache); the
+//                          sharers are the bits of each cache's GroupMask
+//   macOS                  sysctlbyname: hw.perflevel0.* (Apple silicon, the
+//                          performance cores), else hw.*
+// A machine without an L3 (Apple silicon, many Arm cores) reports its L2 as the
+// last level: l3Level = 2 and the l3* values describe the L2. Anything the OS does
+// not report stays 0 here; the Profile (Profile.hpp) then falls back to an explicit
+// default and marks the field `default`. Nothing here asserts.
 
+// Standard headers unconditionally (tools/amalgamate.py de-duplicates includes, so
+// one inside a platform branch would be the only copy); OS headers per platform.
+#include <charconv>
+#include <fstream>
+#include <string>
+#include <string_view>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>        // same guards as Highway's hwy/timer.h
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#endif
 
 namespace PVSM { namespace internal {
 
-    // L3 bytes — the largest L3 instance, i.e. the L3 a single core sees. cpuinfo
-    // reads the real topology, so the policy is architecture-independent.
-    inline std::size_t l3Bytes() {
-        static const std::size_t bytes = [] {
-            [[maybe_unused]] const bool ok = cpuinfo_initialize();
-            assert(ok && cpuinfo_get_l3_caches_count() > 0 && "cpuinfo: no L3 cache");
-            std::size_t l3 = 0;
-            for (std::uint32_t i = 0, n = cpuinfo_get_l3_caches_count(); i < n; ++i)
-                l3 = std::max<std::size_t>(l3, cpuinfo_get_l3_cache(i)->size);
-            return l3;
-        }();
-        return bytes;
-    }
+    // What the OS reports about the caches. 0 = not reported.
+    struct CacheTopology {
+        std::size_t l1dBytes     = 0;   // largest L1d instance
+        std::size_t l3Bytes      = 0;   // largest last-level instance (L3; L2 if no L3)
+        std::size_t l3Sharers    = 0;   // logical processors sharing that instance
+        std::size_t l3Instances  = 0;   // instances of the last level
+        std::size_t l3TotalBytes = 0;   // their sum
+        unsigned    l3Level      = 0;   // 3, or 2 when there is no L3
+    };
 
-    // Aggregate L3 across ALL instances (sum). On a bandwidth-rich machine the T
-    // worker threads share this, so each gets l3TotalBytes()/T — the per-thread
-    // cache budget the auto bucket count sizes blocks to. Equals l3Bytes() on a
-    // single-L3 part (e.g. a laptop), so the default policy there is unchanged.
-    inline std::size_t l3TotalBytes() {
-        static const std::size_t bytes = [] {
-            [[maybe_unused]] const bool ok = cpuinfo_initialize();
-            assert(ok && cpuinfo_get_l3_caches_count() > 0 && "cpuinfo: no L3 cache");
-            std::size_t l3 = 0;
-            for (std::uint32_t i = 0, n = cpuinfo_get_l3_caches_count(); i < n; ++i)
-                l3 += cpuinfo_get_l3_cache(i)->size;
-            return l3;
-        }();
-        return bytes;
-    }
+    // One data/unified cache instance, as the OS lists it.
+    struct CacheInstance {
+        unsigned    level;
+        std::size_t bytes;
+        std::size_t sharers;
+    };
 
-    // Logical processors sharing one L3 instance (the largest). With T threads bound
-    // close, min(T, l3Sharers()) of them share an L3: the auto bucket count sizes
-    // blocks to that per-thread share.
-    inline std::size_t l3Sharers() {
-        static const std::size_t count = [] {
-            [[maybe_unused]] const bool ok = cpuinfo_initialize();
-            assert(ok && cpuinfo_get_l3_caches_count() > 0 && "cpuinfo: no L3 cache");
-            std::size_t best = 0, procs = 1;
-            for (std::uint32_t i = 0, n = cpuinfo_get_l3_caches_count(); i < n; ++i) {
-                const auto* c = cpuinfo_get_l3_cache(i);
-                if (c->size > best) { best = c->size; procs = c->processor_count; }
+    // Reduce the instance list: the largest L1d; the largest instance of the last
+    // level (L3, else L2) with ITS sharer count (first one on a size tie), the
+    // instance count and the total of that level.
+    inline CacheTopology summarizeCaches(const std::vector<CacheInstance>& caches) {
+        CacheTopology t;
+        for (const CacheInstance& c : caches)
+            if (c.level == 1) t.l1dBytes = std::max(t.l1dBytes, c.bytes);
+        for (unsigned level : {3u, 2u}) {
+            for (const CacheInstance& c : caches) {
+                if (c.level != level || c.bytes == 0) continue;
+                if (c.bytes > t.l3Bytes) { t.l3Bytes = c.bytes; t.l3Sharers = c.sharers; }
+                ++t.l3Instances;
+                t.l3TotalBytes += c.bytes;
             }
-            return std::max<std::size_t>(1, procs);
-        }();
-        return count;
+            if (t.l3Instances) { t.l3Level = level; break; }
+        }
+        return t;
     }
 
-    // Memory channels populated on this machine. cpuinfo CANNOT read this (it is
-    // not in CPUID), so it is a MANUAL knob. The auto bucket count no longer uses it
-    // (the per-thread L3 share predicted the best B on 2-, 8- and 12-channel machines
-    // without it; see docs/05-choosing-B.md); kept for API/build compatibility.
-    // Override at build time with -DPVSM_MEM_CHANNELS=N.
-    #ifndef PVSM_MEM_CHANNELS
-    #define PVSM_MEM_CHANNELS 2
-    #endif
-    inline int memChannels() { return PVSM_MEM_CHANNELS; }
+#if defined(_WIN32)
 
-    // L1 data cache bytes — the largest L1d instance, i.e. what one core sees.
-    inline std::size_t l1dBytes() {
-        static const std::size_t bytes = [] {
-            [[maybe_unused]] const bool ok = cpuinfo_initialize();
-            assert(ok && cpuinfo_get_l1d_caches_count() > 0 && "cpuinfo: no L1d cache");
-            std::size_t l1 = 0;
-            for (std::uint32_t i = 0, n = cpuinfo_get_l1d_caches_count(); i < n; ++i)
-                l1 = std::max<std::size_t>(l1, cpuinfo_get_l1d_cache(i)->size);
-            return l1;
-        }();
-        return bytes;
+    inline std::vector<CacheInstance> listCaches() {
+        std::vector<CacheInstance> caches;
+        DWORD len = 0;
+        GetLogicalProcessorInformationEx(RelationCache, nullptr, &len);
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || len == 0) return caches;
+        std::vector<std::uint64_t> buf((len + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t));
+        auto* first = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data());
+        if (!GetLogicalProcessorInformationEx(RelationCache, first, &len)) return caches;
+        // One record per cache instance. GroupMask is the instance's processors in
+        // its group (a cache spanning processor groups — > 64 logical processors on
+        // one L3 — would be undercounted; no such part exists today).
+        for (DWORD off = 0; off < len;) {
+            const auto* info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
+                reinterpret_cast<const char*>(first) + off);
+            if (info->Relationship == RelationCache) {
+                const CACHE_RELATIONSHIP& c = info->Cache;
+                if (c.Type == CacheData || c.Type == CacheUnified)
+                    caches.push_back({ c.Level, c.CacheSize,
+                        static_cast<std::size_t>(std::popcount(
+                            static_cast<std::uint64_t>(c.GroupMask.Mask))) });
+            }
+            off += info->Size;
+        }
+        return caches;
+    }
+
+#elif defined(__APPLE__)
+
+    // A sysctl integer (32- or 64-bit), 0 when the name does not exist.
+    inline std::uint64_t sysctlValue(const char* name) {
+        std::uint64_t v = 0;
+        std::size_t len = sizeof v;
+        if (sysctlbyname(name, &v, &len, nullptr, 0) != 0) return 0;
+        if (len == sizeof(std::uint32_t)) {
+            std::uint32_t w;
+            std::memcpy(&w, &v, sizeof w);
+            return w;
+        }
+        return len == sizeof v ? v : 0;
+    }
+    inline std::uint64_t sysctlFirst(const char* a, const char* b) {
+        const std::uint64_t v = sysctlValue(a);
+        return v ? v : sysctlValue(b);
+    }
+
+    // macOS reports sizes per level, not instances: one instance per `sharers`
+    // logical processors of the performance level (efficiency clusters ignored).
+    inline std::vector<CacheInstance> listCaches() {
+        std::vector<CacheInstance> caches;
+        std::uint64_t config[16] = {};   // hw.cacheconfig[k] = sharers of level k
+        std::size_t len = sizeof config;
+        if (sysctlbyname("hw.cacheconfig", config, &len, nullptr, 0) != 0) len = 0;
+        const std::uint64_t cpus = sysctlFirst("hw.perflevel0.logicalcpu", "hw.logicalcpu");
+
+        const std::uint64_t l1d = sysctlFirst("hw.perflevel0.l1dcachesize", "hw.l1dcachesize");
+        if (l1d) caches.push_back({ 1, l1d, 1 });
+
+        auto addLevel = [&](unsigned level, const char* size0, const char* size,
+                            const char* sharers0) {
+            const std::uint64_t bytes = sysctlFirst(size0, size);
+            std::uint64_t sharers = sysctlValue(sharers0);
+            if (!sharers && len > level * sizeof(std::uint64_t)) sharers = config[level];
+            if (!bytes || !sharers) return;
+            const std::uint64_t instances = cpus ? (cpus + sharers - 1) / sharers : 1;
+            for (std::uint64_t i = 0; i < instances; ++i) caches.push_back({ level, bytes, sharers });
+        };
+        addLevel(2, "hw.perflevel0.l2cachesize", "hw.l2cachesize", "hw.perflevel0.cpusperl2");
+        addLevel(3, "hw.perflevel0.l3cachesize", "hw.l3cachesize", "hw.perflevel0.cpusperl3");
+        return caches;
+    }
+
+#else
+
+    namespace sysfs {
+        inline std::string readLine(const std::string& path) {
+            std::ifstream f(path);
+            std::string line;
+            std::getline(f, line);
+            return line;
+        }
+
+        // "32768K" -> 33554432 (K/M/G suffixes); 0 when unparsable.
+        inline std::size_t parseBytes(std::string_view s) {
+            std::size_t v = 0;
+            const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+            if (ec != std::errc{}) return 0;
+            switch (end == s.data() + s.size() ? '\0' : *end) {
+                case 'K': return v << 10;
+                case 'M': return v << 20;
+                case 'G': return v << 30;
+                default:  return v;
+            }
+        }
+
+        // Calls f(cpu) for every CPU of a list like "0-5,12-17"; returns the count.
+        template <class F>
+        inline std::size_t forEachCpu(std::string_view list, F&& f) {
+            std::size_t count = 0;
+            while (!list.empty()) {
+                const std::size_t comma = list.find(',');
+                const std::string_view item = list.substr(0, comma);
+                list = comma == std::string_view::npos ? std::string_view{} : list.substr(comma + 1);
+                unsigned lo = 0, hi = 0;
+                const char* const end = item.data() + item.size();
+                const auto first = std::from_chars(item.data(), end, lo);
+                if (first.ec != std::errc{}) break;
+                hi = lo;
+                if (first.ptr != end && *first.ptr == '-'
+                    && std::from_chars(first.ptr + 1, end, hi).ec != std::errc{}) break;
+                for (unsigned cpu = lo; cpu <= hi; ++cpu, ++count) f(cpu);
+            }
+            return count;
+        }
+    }  // namespace sysfs
+
+    // Every online CPU lists its caches; one instance per distinct
+    // (level, shared_cpu_list) of the data/unified caches.
+    inline std::vector<CacheInstance> listCaches() {
+        struct Seen { unsigned level; std::string cpus; };
+        std::vector<CacheInstance> caches;
+        std::vector<Seen> seen;
+        const std::string root = "/sys/devices/system/cpu/";
+        sysfs::forEachCpu(sysfs::readLine(root + "online"), [&](unsigned cpu) {
+            const std::string cpuDir = root + "cpu" + std::to_string(cpu) + "/cache/index";
+            for (unsigned idx = 0;; ++idx) {
+                const std::string dir = cpuDir + std::to_string(idx) + "/";
+                const std::string levelText = sysfs::readLine(dir + "level");
+                if (levelText.empty()) break;
+                const std::string type = sysfs::readLine(dir + "type");
+                if (type != "Data" && type != "Unified") continue;
+                const unsigned level = static_cast<unsigned>(std::strtoul(levelText.c_str(), nullptr, 10));
+                std::string cpus = sysfs::readLine(dir + "shared_cpu_list");
+                const bool known = std::ranges::any_of(seen, [&](const Seen& s) {
+                    return s.level == level && s.cpus == cpus;
+                });
+                if (known) continue;
+                caches.push_back({ level, sysfs::parseBytes(sysfs::readLine(dir + "size")),
+                                   std::max<std::size_t>(1, sysfs::forEachCpu(cpus, [](unsigned) {})) });
+                seen.push_back({ level, std::move(cpus) });
+            }
+        });
+        return caches;
+    }
+
+#endif
+
+    // The machine's cache topology, read once per process (thread-safe).
+    inline const CacheTopology& cacheTopology() {
+        static const CacheTopology topology = summarizeCaches(listCaches());
+        return topology;
     }
 
 } }  // namespace PVSM::internal
+
+// ============================================================================
+//  Profile — PVSM::Config, PVSM::Profile, PVSM::init and the auto bucket count
+// ============================================================================
+// init(config) resolves every input of the auto bucket count ONCE, each field from
+// the first source that has it:
+//   given     the Config field passed to init()
+//   env       a PVSM_* environment variable (PVSM_THREADS, PVSM_BUCKETS,
+//             PVSM_L3_BYTES, PVSM_L3_SHARERS, PVSM_L1D_BYTES; byte counts accept
+//             a K/M/G suffix, e.g. PVSM_L3_BYTES=32M)
+//   detected  OpenMP (threads) and the OS cache topology (Hardware.hpp)
+//   default   an explicit fallback: L3 8 MiB, L3 sharers = threads, one L3
+//             instance, L1d 32 KiB, buckets = auto
+// A 0 (given or env) counts as unset. The resolved Profile keeps value + origin per
+// field and prints itself (to_string(), operator<<, std::format). init() also sets
+// OpenMP's thread count to Profile::threads and starts the thread pool, so the
+// first sort does not pay for it.
+//
+// init() is idempotent: after the first call it returns the same Profile and
+// ignores its argument, unless Config::force is set (then it re-resolves, re-reads
+// the environment and re-applies the thread count; the detected cache topology is
+// read once per process). Profiles are never freed, so a returned reference stays
+// valid across a later forced init().
+//
+// sort() without init() — DECISION FOR REVIEW: the auto entry resolves the Profile
+// lazily, ONCE, on its first call, as init() with an empty Config would (environment
+// + static OS detection; no probes, no timing), including setting OpenMP's thread
+// count to Profile::threads, but without the thread-pool warm-up. A later explicit
+// init() still applies. Explicit sort<B> never reads the Profile.
+//
+// The auto bucket count reads Profile::threads, not omp_get_max_threads() at call
+// time: after changing OpenMP's thread count, call init({.threads = T, .force = true})
+// so the rule follows.
+
+#include <atomic>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <ostream>
+#include <version>
+#if __has_include(<format>)
+#include <format>
+#endif
+
+namespace PVSM {
+
+    // Where a Profile field's value came from.
+    enum class Origin : std::uint8_t { Given, Env, Detected, Default };
+
+    [[nodiscard]] constexpr std::string_view to_string(Origin origin) noexcept {
+        switch (origin) {
+            case Origin::Given:    return "given";
+            case Origin::Env:      return "env";
+            case Origin::Detected: return "detected";
+            case Origin::Default:  return "default";
+        }
+        return "?";
+    }
+
+    template <class V>
+    struct Field {
+        V      value{};
+        Origin origin = Origin::Default;
+    };
+
+    // What the caller pins. Unset fields come from the environment, then detection,
+    // then the defaults (see the file header).
+    struct Config {
+        std::optional<std::size_t> threads{};     // OpenMP threads             (PVSM_THREADS)
+        std::optional<std::size_t> buckets{};     // B for the auto entry: 1 = no merge, else
+                                                  // rounded up to a power of two, max 256
+                                                  // (PVSM_BUCKETS); unset = the auto rule
+        std::optional<std::size_t> l3Bytes{};     // one L3 instance, bytes     (PVSM_L3_BYTES)
+        std::optional<std::size_t> l3Sharers{};   // logical processors per L3  (PVSM_L3_SHARERS)
+        std::optional<std::size_t> l1dBytes{};    // L1d, bytes                 (PVSM_L1D_BYTES)
+        bool force = false;                       // re-resolve even if init() already ran
+    };
+
+    // The resolved inputs of the auto bucket count, each with its origin.
+    struct Profile {
+        Field<std::size_t> threads;        // OpenMP threads the sort runs with
+        Field<std::size_t> buckets;        // pinned B; 0 = auto (bucketsFor's rule)
+        Field<std::size_t> l3Bytes;        // one last-level instance, bytes
+        Field<std::size_t> l3Sharers;      // logical processors sharing it
+        Field<std::size_t> l3Instances;    // instances (informational)
+        Field<std::size_t> l3TotalBytes;   // their sum (informational)
+        Field<std::size_t> l1dBytes;       // L1d, bytes (informational)
+        Field<unsigned>    l3Level;        // 3; 2 on machines without L3 (the l3*
+                                           // fields then describe the L2)
+
+        // The bucket count the auto entry sort(in, out, n) uses for n items of T:
+        // 1 (base sort + copy, no merge) or a power of two in [2, 256].
+        template <class T>
+        [[nodiscard]] std::size_t bucketsFor(std::size_t n) const;
+
+        // One line: "threads=12 (detected), buckets=auto (default), ...".
+        [[nodiscard]] std::string to_string() const;
+    };
+
+}  // namespace PVSM
+
+namespace PVSM { namespace internal {
+
+    // Largest bucket count the auto entry will choose. The merge kernel itself has
+    // NO hard run-count limit, but sort<B> keeps its B x B tables (runs, pivot
+    // candidates) on the calling thread's stack: sort<512, int64_t> needs ~8.4 MB,
+    // more than the default 8 MB main-thread stack, sort<256, int64_t> ~2.1 MB. In
+    // the full B sweep 512 was never the best B (7% to 2x slower than 256), so the
+    // auto path stops at 256. Explicit sort<512> needs a larger stack.
+    inline constexpr std::size_t MAX_AUTO_BUCKETS = 256;
+
+    // Bucket count for the auto entry (B is parallelism; oversplitting only pays when
+    // it keeps the per-thread block sort cache-resident). Measured on a 2-ch 6c/12t
+    // Zen3, a 32-core 8-ch Zen3 and a 64-core 12-ch Zen4 (full B sweeps):
+    //   * 1 thread: 1 — no merge (base sort + copy was 10-27% faster than any B >= 2).
+    //   * Balance: the block sort is a static schedule of B blocks over T threads, so B
+    //     is the smallest power of two >= max(4, T) whose rounds are within 1/8 of even
+    //     (T=6 -> 16, T=12 -> 32; B = 8 blocks on 6 threads cost 29-62%).
+    //   * T > 2: blocks of ~2x a thread's share of its L3 — share = L3 / (threads on
+    //     that L3), threads = min(T, logical processors per L3) — never fewer buckets
+    //     than the balance term. Two threads do not saturate memory: bigger blocks win.
+    // Worst loss vs the per-point best B: 8.4% / 4.8% / 1.5% on the three machines. No
+    // memory-channel input: the per-thread L3 share already captures it. Returns the
+    // raw count; bucketsFor rounds it up to the power of two sort dispatches to.
+    template <typename T>
+    inline std::size_t autoBucketCount(std::size_t size, const Profile& profile) {
+        const std::size_t threads = profile.threads.value;
+        if (threads <= 1) return 1;
+
+        std::size_t buckets = std::bit_ceil(std::max<std::size_t>(4, threads));
+        while ((buckets + threads - 1) / threads * threads * 8 > buckets * 9) buckets *= 2;
+
+        if (threads > 2) {
+            const std::size_t onL3   = std::min(threads, profile.l3Sharers.value);
+            const std::size_t budget =
+                std::max<std::size_t>(2 * profile.l3Bytes.value / onL3, sizeof(T));  // bytes/block
+            buckets = std::max(buckets, (size * sizeof(T) + budget - 1) / budget);
+        }
+        return std::min(buckets, MAX_AUTO_BUCKETS);
+    }
+
+    // A pinned B: 1 stays 1 (no merge), anything else rounds up to a power of two,
+    // capped at MAX_AUTO_BUCKETS (the auto entry dispatches to 2..256 only).
+    inline std::size_t normalizeBuckets(std::size_t b) {
+        return b <= 1 ? b : std::min(std::bit_ceil(b), MAX_AUTO_BUCKETS);
+    }
+
+    // PVSM_* environment value: a positive integer with an optional K/M/G (x1024)
+    // suffix; nullopt when unset, 0 or unparsable.
+    inline std::optional<std::size_t> envValue(const char* name) {
+        const char* text = std::getenv(name);
+        if (!text || !*text) return std::nullopt;
+        char* end = nullptr;
+        std::size_t v = static_cast<std::size_t>(std::strtoull(text, &end, 10));
+        if (end == text) return std::nullopt;
+        switch (*end) {
+            case 'K': case 'k': v <<= 10; ++end; break;
+            case 'M': case 'm': v <<= 20; ++end; break;
+            case 'G': case 'g': v <<= 30; ++end; break;
+            default: break;
+        }
+        if (*end != '\0' || v == 0) return std::nullopt;
+        return v;
+    }
+
+    // given > env > detected > default, for one field (env == nullptr: no variable).
+    inline Field<std::size_t> resolveField(std::optional<std::size_t> given, const char* env,
+                                           std::size_t detected, std::size_t fallback) {
+        if (given && *given) return { *given, Origin::Given };
+        if (env)
+            if (const auto e = envValue(env)) return { *e, Origin::Env };
+        if (detected) return { detected, Origin::Detected };
+        return { fallback, Origin::Default };
+    }
+
+    inline Profile resolveProfile(const Config& config, const CacheTopology& hw = cacheTopology()) {
+        Profile p;
+        p.threads = resolveField(config.threads, "PVSM_THREADS",
+                                 static_cast<std::size_t>(omp_get_max_threads()), 1);
+        p.buckets = resolveField(config.buckets, "PVSM_BUCKETS", 0, 0);
+        p.buckets.value = normalizeBuckets(p.buckets.value);
+        p.l3Bytes   = resolveField(config.l3Bytes, "PVSM_L3_BYTES", hw.l3Bytes, std::size_t{8} << 20);
+        p.l3Sharers = resolveField(config.l3Sharers, "PVSM_L3_SHARERS", hw.l3Sharers, p.threads.value);
+        p.l3Instances  = resolveField(std::nullopt, nullptr, hw.l3Instances, 1);
+        p.l3TotalBytes = resolveField(std::nullopt, nullptr, hw.l3TotalBytes,
+                                      p.l3Bytes.value * p.l3Instances.value);
+        p.l1dBytes  = resolveField(config.l1dBytes, "PVSM_L1D_BYTES", hw.l1dBytes, std::size_t{32} << 10);
+        p.l3Level   = hw.l3Level ? Field<unsigned>{ hw.l3Level, Origin::Detected }
+                                 : Field<unsigned>{ 3, Origin::Default };
+        return p;
+    }
+
+    // Every Profile ever resolved (never freed: returned references stay valid) and
+    // the current one.
+    struct ProfileState {
+        std::mutex                  mutex;
+        std::deque<Profile>         profiles;
+        std::atomic<const Profile*> current{ nullptr };
+        bool                        initialized = false;   // an explicit init() ran
+    };
+    inline ProfileState& profileState() {
+        static ProfileState state;
+        return state;
+    }
+
+    // Resolve, publish and apply a Profile (caller holds the mutex).
+    inline const Profile& publishProfile(ProfileState& s, const Config& config) {
+        const Profile& p = s.profiles.emplace_back(resolveProfile(config));
+        omp_set_num_threads(static_cast<int>(p.threads.value));
+        s.current.store(&p, std::memory_order_release);
+        return p;
+    }
+
+    // The Profile the auto entry reads: the current one, or — first sort before any
+    // init() — a lazy resolution with an empty Config (see the file header).
+    inline const Profile& activeProfile() {
+        ProfileState& s = profileState();
+        if (const Profile* p = s.current.load(std::memory_order_acquire)) return *p;
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (const Profile* p = s.current.load(std::memory_order_acquire)) return *p;
+        return publishProfile(s, Config{});
+    }
+
+    inline std::string formatBytes(std::size_t bytes) {
+        if (bytes && bytes % (std::size_t{1} << 20) == 0) return std::to_string(bytes >> 20) + " MiB";
+        if (bytes && bytes % (std::size_t{1} << 10) == 0) return std::to_string(bytes >> 10) + " KiB";
+        return std::to_string(bytes) + " B";
+    }
+
+} }  // namespace PVSM::internal
+
+namespace PVSM {
+
+    template <class T>
+    std::size_t Profile::bucketsFor(std::size_t n) const {
+        const std::size_t want = buckets.value ? buckets.value : internal::autoBucketCount<T>(n, *this);
+        return want <= 1 ? 1 : std::bit_ceil(want);
+    }
+
+    inline std::string Profile::to_string() const {
+        std::string s;
+        auto add = [&](std::string_view name, const std::string& value, Origin origin) {
+            if (!s.empty()) s += ", ";
+            s.append(name).append("=").append(value).append(" (")
+             .append(PVSM::to_string(origin)).append(")");
+        };
+        add("threads", std::to_string(threads.value), threads.origin);
+        add("buckets", buckets.value ? std::to_string(buckets.value) : "auto", buckets.origin);
+        add("l3Bytes", internal::formatBytes(l3Bytes.value), l3Bytes.origin);
+        add("l3Sharers", std::to_string(l3Sharers.value), l3Sharers.origin);
+        add("l3Instances", std::to_string(l3Instances.value), l3Instances.origin);
+        add("l3TotalBytes", internal::formatBytes(l3TotalBytes.value), l3TotalBytes.origin);
+        add("l1dBytes", internal::formatBytes(l1dBytes.value), l1dBytes.origin);
+        add("l3Level", std::to_string(l3Level.value), l3Level.origin);
+        return s;
+    }
+
+    inline std::ostream& operator<<(std::ostream& os, const Profile& profile) {
+        return os << profile.to_string();
+    }
+
+    // Resolve the Profile (see the file header), set OpenMP's thread count to
+    // Profile::threads and start the thread pool. Idempotent unless config.force.
+    // Config by value: a const& parameter makes GCC's -Wdangling-reference flag
+    // every `const Profile& p = init({...});`.
+    inline const Profile& init(Config config = {}) {
+        internal::ProfileState& s = internal::profileState();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.initialized && !config.force) return *s.current.load(std::memory_order_acquire);
+        const Profile& p = internal::publishProfile(s, config);
+        s.initialized = true;
+        #pragma omp parallel
+        { }   // empty region: creates the pool now, not inside the first sort
+        return p;
+    }
+
+}  // namespace PVSM
+
+#if defined(__cpp_lib_format)
+template <>
+struct std::formatter<PVSM::Profile, char> : std::formatter<std::string_view, char> {
+    auto format(const PVSM::Profile& profile, std::format_context& ctx) const {
+        return std::formatter<std::string_view, char>::format(profile.to_string(), ctx);
+    }
+};
+#endif
 
 // ============================================================================
 //  CountingSort — 1-byte counting-sort base case
@@ -2287,16 +2721,16 @@ namespace PVSM { namespace internal {
     // latency that is the measured bottleneck (store-port bound, not bandwidth).
     // width = 16 is the measured optimum on tested x86 — the depth that saturates
     // that latency; more only adds L1 pressure and regresses sharply. It is a
-    // measured constant, not a cache-size formula (the driver is latency, which
-    // cpuinfo cannot report); cpuinfo only asserts the partials stay L1d-resident.
-    // Re-run the pipeline-width sweep when targeting a new microarchitecture.
+    // measured constant, not a cache-size formula (the driver is latency, which no
+    // cache query reports); the 16 KiB of partials stay well inside any L1d we
+    // target (>= 32 KiB). Re-run the pipeline-width sweep when targeting a new
+    // microarchitecture.
     template <typename T>
     HWY_INLINE void countingSort1B(T* HWY_RESTRICT p, std::size_t n) {
         static_assert(sizeof(T) == 1, "countingSort1B: 1-byte keys only");
 
         constexpr std::size_t width = 16;
         using Histogram = std::array<std::uint32_t, 256>;
-        assert(width * sizeof(Histogram) <= l1dBytes() && "partials must stay L1d-resident");
 
         std::array<Histogram, width> partial{};
         const auto* in = reinterpret_cast<const std::uint8_t*>(p);
@@ -2533,48 +2967,6 @@ namespace PVSM { namespace internal {
 //   * `out` holds EXACTLY `n` items; ANY alignment (the capped merge never
 //     overshoots).
 
-namespace PVSM { namespace internal {
-
-    using namespace std;
-
-    // Largest bucket count the auto entry (autoBucketCount) will choose. The merge
-    // kernel itself has NO hard run-count limit, but sort<B> keeps a B x B run table
-    // on the calling thread's stack: sort<512, int64_t> needs ~8.4 MB, more than the
-    // default 8 MB main-thread stack (it segfaults), sort<256, int64_t> ~2.1 MB. In the
-    // full B sweep 512 was never the best B (7% to 2x slower than 256),
-    // so the auto path stops at 256. Explicit sort<512> still needs a larger stack.
-    inline constexpr size_t MAX_AUTO_BUCKETS = 256;
-
-    // Bucket count for the auto entry (B is parallelism; oversplitting only pays when it
-    // keeps the per-thread block sort cache-resident). Measured on a 2-ch 6c/12t Zen3, a
-    // 32-core 8-ch Zen3 and a 64-core 12-ch Zen4 (tools/oracle.cpp, full B sweeps):
-    //   * 1 thread: 1 — no merge (base sort + copy was 10-27% faster than any B >= 2).
-    //   * Balance: the block sort is a static schedule of B blocks over T threads, so B
-    //     is the smallest power of two >= max(4, T) whose rounds are within 1/8 of even
-    //     (T=6 -> 16, T=12 -> 32; B = 8 blocks on 6 threads cost 29-62%).
-    //   * T > 2: blocks of ~2x a thread's share of its L3 — share = L3 / (threads on
-    //     that L3), threads = min(T, logical processors per L3) — never fewer buckets
-    //     than the balance term. Two threads do not saturate memory: bigger blocks win.
-    // Worst loss vs the per-point best B: 8.4% / 4.8% / 1.5% on the three machines. No
-    // memory-channel input: the per-thread L3 share already captures it.
-    template <typename T>
-    inline size_t autoBucketCount(size_t size) {
-        const size_t threads = static_cast<size_t>(omp_get_max_threads());
-        if (threads <= 1) return 1;
-
-        size_t buckets = bit_ceil(max<size_t>(4, threads));
-        while ((buckets + threads - 1) / threads * threads * 8 > buckets * 9) buckets *= 2;
-
-        if (threads > 2) {
-            const size_t onL3   = min(threads, l3Sharers());
-            const size_t budget = max<size_t>(2 * l3Bytes() / onL3, sizeof(T));  // bytes/block
-            buckets = max(buckets, (size * sizeof(T) + budget - 1) / budget);
-        }
-        return min(buckets, MAX_AUTO_BUCKETS);
-    }
-
-} }  // namespace PVSM::internal
-
 namespace PVSM {
 
     // sort<B>(in, out, n) — THE pipeline. B is the bucket count (power of two). Calls
@@ -2615,20 +3007,22 @@ namespace PVSM {
         }
     }
 
-    // sort(in, out, n) — auto bucket count. Picks B via internal::autoBucketCount
-    // (rounded up to a power of two) and dispatches to the pipeline above; B = 1 means
-    // base sort + copy, no merge. `in` is scratched; `out` holds exactly n.
+    // sort(in, out, n) — auto bucket count. Picks B from the Profile
+    // (Profile::bucketsFor: a pinned B or the auto rule; see pvsm/Profile.hpp — the
+    // first call resolves the Profile lazily if init() was not called) and dispatches
+    // to the pipeline above; B = 1 means base sort + copy, no merge. `in` is
+    // scratched; `out` holds exactly n.
     template <class T>
     void sort(T* in, T* out, std::size_t n) {
-        const std::size_t want = internal::autoBucketCount<T>(n);
-        if (want <= 1) {
+        const std::size_t buckets = internal::activeProfile().bucketsFor<T>(n);
+        if (buckets <= 1) {
             internal::baseSort(in, n);
             std::memcpy(out, in, n * sizeof(T));
             return;
         }
-        // Dispatch to the smallest power of two >= want.
+        // Dispatch to the power of two bucketsFor returned (2..MAX_AUTO_BUCKETS).
         [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (void)(... || ((std::size_t{2} << I) >= want
+            (void)(... || ((std::size_t{2} << I) == buckets
                            ? (sort<(std::size_t{2} << I)>(in, out, n), true)
                            : false));
         }(std::make_index_sequence<std::bit_width(internal::MAX_AUTO_BUCKETS) - 1>{});

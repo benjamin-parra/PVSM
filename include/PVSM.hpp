@@ -3,6 +3,7 @@
 #include "VMM.hpp"
 
 #include "pvsm/Hardware.hpp"
+#include "pvsm/Profile.hpp"
 #include "pvsm/CountingSort.hpp"
 #include "pvsm/Phases.hpp"
 
@@ -24,48 +25,6 @@
 //     `in`, mutating it. The sorted result is written to `out`.
 //   * `out` holds EXACTLY `n` items; ANY alignment (the capped merge never
 //     overshoots).
-
-namespace PVSM { namespace internal {
-
-    using namespace std;
-
-    // Largest bucket count the auto entry (autoBucketCount) will choose. The merge
-    // kernel itself has NO hard run-count limit, but sort<B> keeps a B x B run table
-    // on the calling thread's stack: sort<512, int64_t> needs ~8.4 MB, more than the
-    // default 8 MB main-thread stack (it segfaults), sort<256, int64_t> ~2.1 MB. In the
-    // full B sweep 512 was never the best B (7% to 2x slower than 256),
-    // so the auto path stops at 256. Explicit sort<512> still needs a larger stack.
-    inline constexpr size_t MAX_AUTO_BUCKETS = 256;
-
-    // Bucket count for the auto entry (B is parallelism; oversplitting only pays when it
-    // keeps the per-thread block sort cache-resident). Measured on a 2-ch 6c/12t Zen3, a
-    // 32-core 8-ch Zen3 and a 64-core 12-ch Zen4 (tools/oracle.cpp, full B sweeps):
-    //   * 1 thread: 1 — no merge (base sort + copy was 10-27% faster than any B >= 2).
-    //   * Balance: the block sort is a static schedule of B blocks over T threads, so B
-    //     is the smallest power of two >= max(4, T) whose rounds are within 1/8 of even
-    //     (T=6 -> 16, T=12 -> 32; B = 8 blocks on 6 threads cost 29-62%).
-    //   * T > 2: blocks of ~2x a thread's share of its L3 — share = L3 / (threads on
-    //     that L3), threads = min(T, logical processors per L3) — never fewer buckets
-    //     than the balance term. Two threads do not saturate memory: bigger blocks win.
-    // Worst loss vs the per-point best B: 8.4% / 4.8% / 1.5% on the three machines. No
-    // memory-channel input: the per-thread L3 share already captures it.
-    template <typename T>
-    inline size_t autoBucketCount(size_t size) {
-        const size_t threads = static_cast<size_t>(omp_get_max_threads());
-        if (threads <= 1) return 1;
-
-        size_t buckets = bit_ceil(max<size_t>(4, threads));
-        while ((buckets + threads - 1) / threads * threads * 8 > buckets * 9) buckets *= 2;
-
-        if (threads > 2) {
-            const size_t onL3   = min(threads, l3Sharers());
-            const size_t budget = max<size_t>(2 * l3Bytes() / onL3, sizeof(T));  // bytes/block
-            buckets = max(buckets, (size * sizeof(T) + budget - 1) / budget);
-        }
-        return min(buckets, MAX_AUTO_BUCKETS);
-    }
-
-} }  // namespace PVSM::internal
 
 namespace PVSM {
 
@@ -107,20 +66,22 @@ namespace PVSM {
         }
     }
 
-    // sort(in, out, n) — auto bucket count. Picks B via internal::autoBucketCount
-    // (rounded up to a power of two) and dispatches to the pipeline above; B = 1 means
-    // base sort + copy, no merge. `in` is scratched; `out` holds exactly n.
+    // sort(in, out, n) — auto bucket count. Picks B from the Profile
+    // (Profile::bucketsFor: a pinned B or the auto rule; see pvsm/Profile.hpp — the
+    // first call resolves the Profile lazily if init() was not called) and dispatches
+    // to the pipeline above; B = 1 means base sort + copy, no merge. `in` is
+    // scratched; `out` holds exactly n.
     template <class T>
     void sort(T* in, T* out, std::size_t n) {
-        const std::size_t want = internal::autoBucketCount<T>(n);
-        if (want <= 1) {
+        const std::size_t buckets = internal::activeProfile().bucketsFor<T>(n);
+        if (buckets <= 1) {
             internal::baseSort(in, n);
             std::memcpy(out, in, n * sizeof(T));
             return;
         }
-        // Dispatch to the smallest power of two >= want.
+        // Dispatch to the power of two bucketsFor returned (2..MAX_AUTO_BUCKETS).
         [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (void)(... || ((std::size_t{2} << I) >= want
+            (void)(... || ((std::size_t{2} << I) == buckets
                            ? (sort<(std::size_t{2} << I)>(in, out, n), true)
                            : false));
         }(std::make_index_sequence<std::bit_width(internal::MAX_AUTO_BUCKETS) - 1>{});
