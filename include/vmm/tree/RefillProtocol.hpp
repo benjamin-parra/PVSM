@@ -96,9 +96,8 @@ HWY_INLINE void MergerNode<D>::refillPairs(D d) {
     cdPair().template refill<source, mask>(d);
 }
 
-// Seed the join merger's carry from its (non-empty) cd-side L1 input.
-// Split out from init because the tree-root init drives the buffers
-// non-empty BEFORE seeding the carry.
+// Seed the join merger's carry from its cd-side L1 input, which MUST be
+// non-empty: init drives an internal node's buffers non-empty first.
 template <class D>
 inline void MergerNode<D>::seedJoinCarry(D d) {
     join.carry = kernel::loadCarry(d, join.opposite);
@@ -107,10 +106,20 @@ inline void MergerNode<D>::seedJoinCarry(D d) {
 
 // One init for the (source, sink) grid — what a fixed-K tree writes as
 // separate per-role init functions. Seed the pair carries, run the first
-// pair fills, then seed the join carry — EXCEPT Stream+Internal: with
-// arbitrary/partial child buffers either L1 buffer can come up EMPTY from
-// this one-shot fill, and a carry seeded from an empty buffer would read
-// the MIN guard; driveInitAsRoot first drives both non-empty, then seeds.
+// pair fills, then seed the join carry. The rule, at EVERY level: no carry
+// is ever seeded from an empty buffer. Leaf pairs merge terminal runs, so
+// their first fill always holds a block. Internal pairs read refillable
+// children: the pair seed can consume a child's whole first batch (a
+// one-block batch — a partial one, or MS_L2_ITEMS = W) and leave the pair
+// pinned on it, so the one-shot fill comes up EMPTY and not exhausted; a
+// join carry seeded from it would load guard paint and park join.opposite
+// one block PAST cd.outEnd, where the `==` end compares never see it drain.
+// So every internal node — the root and each non-root internal node alike —
+// first drives both L1 buffers non-empty via the steady cascade (refill the
+// empty pair, then refill/reseat the children it drained), then seeds.
+// Terminating: primeBottomUp inits bottom-up, so the children are already
+// primed and linked through `children`, and the leaf level always yields a
+// block or exhausts (an exhausted pair's flush always writes one).
 template <class D>
 template <Source source, Sink sink>
 inline void MergerNode<D>::init(D d) {
@@ -123,8 +132,13 @@ inline void MergerNode<D>::init(D d) {
         else          refillPairs<source, false>(d);
     } else {
         refillPairs<source>(d);
+        while (refillEmptyJoinInputs(d)) {
+            const uint8_t drained = emptyMask();
+            if (drained == 0) break;       // nothing refillable; exhaust settles below
+            reseatDrainedChildren(d, drained);
+        }
     }
-    if constexpr (sink == Sink::Batch || source == Source::Leaf) seedJoinCarry(d);
+    seedJoinCarry(d);
 }
 
 // refillInputs — refill whichever join input (loadFrom and/or opposite)
@@ -247,7 +261,7 @@ inline uint8_t MergerNode<D>::produceStream(D d) {
 // Re-fill whichever of the join's L1 buffers is currently EMPTY, continuing
 // from the present child cursors (an already-produced batch is never
 // overwritten). Returns whether ANY input was empty-and-refillable — the
-// root-init drive loops on exactly that fact. The caller reads the
+// internal-node init drive loops on exactly that fact. The caller reads the
 // resulting child state via emptyMask() (command/query split).
 template <class D>
 inline bool MergerNode<D>::refillEmptyJoinInputs(D d) {
@@ -309,19 +323,12 @@ inline void MergerNode<D>::stepAsRoot(D d) {
     reseatDrainedChildren(d, produceStream<Source::Internal, cap>(d));
 }
 
-// driveInitAsRoot — root init (WAY>=16): fill the root's two L1 buffers,
-// then drive both non-empty via the steady cascade BEFORE seeding the carry
-// (a small, refillable child may have produced only the block the pair seed
-// consumed). Terminating: the leaf level always yields a block or exhausts.
+// driveInitAsRoot — root init (WAY>=16): the internal init writing the final
+// stream. The drive-non-empty-then-seed loop is init's, shared with every
+// non-root internal node.
 template <class D>
 inline void MergerNode<D>::driveInitAsRoot(D d) {
     init<Source::Internal, Sink::Stream>(d);
-    while (refillEmptyJoinInputs(d)) {
-        uint8_t drained = emptyMask();
-        if (drained == 0) break;           // nothing refillable; exhaust settles below
-        reseatDrainedChildren(d, drained);
-    }
-    seedJoinCarry(d);
 }
 
 } // namespace vmm::detail

@@ -10,6 +10,9 @@
 #                      nonzero only on a correctness failure (imbalance is reported).
 #   inf_check        — ±inf keys (f32/f64) through PVSM::sort and VMM::merge.
 #   profile_check    — PVSM::Config / Profile / init (origins, defaults, auto B).
+#   deep_tree_check  — F10-bis: deep trees (K 17..256) with tiny/sparse runs and
+#                      one-block buffer overrides; no carry seeded from an empty
+#                      L1 buffer. Re-executes itself per MS_L*_ITEMS environment.
 #
 # Includes resolve through the `pvsm` INTERFACE target (its INTERFACE include dir
 # is the repo's include/, which carries the split include/pvsm + include/vmm).
@@ -79,3 +82,19 @@ target_link_libraries(profile_check PRIVATE
   OpenMP::OpenMP_CXX Threads::Threads atomic)
 
 add_test(NAME profile_check COMMAND profile_check)
+
+# deep_tree_check — F10-bis regression: every internal node (not only the root)
+# drives its two L1 buffers non-empty before seeding the join carry. VMM::merge
+# (dest + canary), merge() and StreamW vs std::sort for i16/u16/i32/f32/f64/u64,
+# K in {17..256} (WAY 16/64/256 trees and DualTrees), sparse/tiny/heavy/rand runs,
+# re-executed under MS_L1_ITEMS / MS_L2_ITEMS down to one block. "TOTAL: N pass, M fail".
+add_executable(deep_tree_check deep_tree_check.cpp)
+
+target_compile_options(deep_tree_check PRIVATE -O3 -march=native -fpermissive -w)
+
+target_link_libraries(deep_tree_check PRIVATE
+  pvsm
+  ${HWY_CONTRIB_LIB} ${HWY_LIB}
+  OpenMP::OpenMP_CXX Threads::Threads atomic)
+
+add_test(NAME deep_tree_check COMMAND deep_tree_check)

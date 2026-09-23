@@ -380,7 +380,8 @@ private:
                 // A one-shot fill can hand up an EMPTY first batch when a
                 // small, refillable child drains mid-fill — re-run the cascade
                 // until the node yields a batch or truly exhausts, so no parent
-                // ever seeds its carry from a MIN guard slot.
+                // ever seeds a pair carry from an empty child batch (init
+                // itself seeds the join carry only from non-empty buffers).
                 while (nodeStore[idx].outputCursor() == nodeStore[idx].outputBound()
                        && !nodeStore[idx].exhausted()) {
                     nodeStore[idx].refill(d);
