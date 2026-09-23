@@ -2787,31 +2787,29 @@ namespace PVSM { namespace internal {
 
 namespace PVSM { namespace internal {
 
-    using namespace std;
-
     namespace hn = hwy::HWY_NAMESPACE;
     namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
 
     template<typename T>
-    using Block = span<T>;
+    using Block = std::span<T>;
 
-    template<typename T, size_t BUCKETS>
-    using RunsForBucket = array<span<T>, BUCKETS>;
+    template<typename T, std::size_t BUCKETS>
+    using RunsForBucket = std::array<std::span<T>, BUCKETS>;
 
     // Compile-time bucket-count tag. Passed as an argument it makes BUCKETS
     // DEDUCIBLE (so blockSortPhase needs no .operator()<B>) while staying a
     // compile-time constant — makeArray<BUCKETS> and the per-bucket loops still
     // unroll/specialize on it exactly as with an explicit template argument.
-    template <size_t BUCKETS>
-    using Count = integral_constant<size_t, BUCKETS>;
+    template <std::size_t BUCKETS>
+    using Count = std::integral_constant<std::size_t, BUCKETS>;
 
     // array<R, N> from a generator f(i) — the declarative bridge ranges::to
     // cannot provide for std::array (no range constructor).
-    template <size_t N, class F>
+    template <std::size_t N, class F>
     auto makeArray(F&& f) {
-        return [&]<size_t... I>(index_sequence<I...>) {
-            return array{ f(I)... };
-        }(make_index_sequence<N>{});
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return std::array{ f(I)... };
+        }(std::make_index_sequence<N>{});
     }
 
     // baseSort — THE base-case primitive, one swappable lambda: 1-byte keys ->
@@ -2819,58 +2817,58 @@ namespace PVSM { namespace internal {
     // picks it up (block sort, pivot candidates, small-input short-circuit) — the
     // same swap-one-lambda contract as the phases. On [u]int8_t this both compiles
     // (VQSort has no 1-byte pointer overload) and stays fast.
-    inline auto baseSort = []<typename T>(T* p, size_t n) {
+    inline auto baseSort = []<typename T>(T* p, std::size_t n) {
         if constexpr (sizeof(T) == 1) countingSort1B<T>(p, n);
         else hwy::VQSort(p, n, hwy::SortAscending());
     };
 
-    inline auto blockSortPhase = []<size_t BUCKETS, typename T>(
+    inline auto blockSortPhase = []<std::size_t BUCKETS, typename T>(
         Count<BUCKETS>,
         T* start,
-        size_t size
-    ) -> array<Block<T>, BUCKETS> {
+        std::size_t size
+    ) -> std::array<Block<T>, BUCKETS> {
 
         // Quotient split: block i = [i*size/B, (i+1)*size/B). Balanced to ±1 and
         // never empty for size >= BUCKETS (the driver guarantees size >= BUCKETS²).
-        auto blocks = makeArray<BUCKETS>([=](size_t i) -> Block<T> {
+        auto blocks = makeArray<BUCKETS>([=](std::size_t i) -> Block<T> {
             return { start + i * size / BUCKETS,
                      (i + 1) * size / BUCKETS - i * size / BUCKETS };
         });
 
         #pragma omp parallel for schedule(static)
-        for (int64_t i = 0; i < static_cast<int64_t>(BUCKETS); ++i) {
-            auto block = blocks[static_cast<size_t>(i)];
+        for (std::int64_t i = 0; i < static_cast<std::int64_t>(BUCKETS); ++i) {
+            auto block = blocks[static_cast<std::size_t>(i)];
             baseSort(block.data(), block.size());
         }
 
         return blocks;
     };
 
-    inline auto pivotSelectionPhase = []<typename T, size_t BUCKETS>(
-        array<Block<T>, BUCKETS> blocks
-    ) -> array<T, BUCKETS - 1> {
+    inline auto pivotSelectionPhase = []<typename T, std::size_t BUCKETS>(
+        std::array<Block<T>, BUCKETS> blocks
+    ) -> std::array<T, BUCKETS - 1> {
         // Each sorted block contributes BUCKETS-1 quantiles to a contiguous pool,
         // BUCKETS×(BUCKETS-1); rows are sorted runs, &candidates[0][0] is flat.
         // Every block has >= BUCKETS items (driver bound), so stride >= 1 and
         // (BUCKETS-1)*stride < block.size() — the quantile index is always valid.
-        const auto candidates = makeArray<BUCKETS>([&](size_t i) {
+        const auto candidates = makeArray<BUCKETS>([&](std::size_t i) {
             const auto block  = blocks[i];
             const auto stride = block.size() / BUCKETS;
-            return makeArray<BUCKETS - 1>([=](size_t j) { return block[(j + 1) * stride]; });
+            return makeArray<BUCKETS - 1>([=](std::size_t j) { return block[(j + 1) * stride]; });
         });
 
         // Layer 1 — per-column median; non-decreasing in j ⇒ pivots stays sorted.
-        const auto pivots = makeArray<BUCKETS - 1>([&](size_t j) {
-            auto column = makeArray<BUCKETS>([&](size_t b) { return candidates[b][j]; });
+        const auto pivots = makeArray<BUCKETS - 1>([&](std::size_t j) {
+            auto column = makeArray<BUCKETS>([&](std::size_t b) { return candidates[b][j]; });
             baseSort(column.data(), BUCKETS);
             return column[BUCKETS / 2];
         });
 
         // Layer 2 — balance guard. Row and pivots both sorted ⇒ one linear merge
         // per row (bucket only advances): O(BUCKETS) per row, O(BUCKETS²) total.
-        array<uint32_t, BUCKETS> histogram{};
+        std::array<std::uint32_t, BUCKETS> histogram{};
         for (const auto& row : candidates) {
-            size_t bucket = 0;
+            std::size_t bucket = 0;
             for (const T candidate : row) {
                 while (bucket + 1 < BUCKETS && pivots[bucket] < candidate) ++bucket;
                 ++histogram[bucket];
@@ -2879,44 +2877,44 @@ namespace PVSM { namespace internal {
 
         // Fast path while the heaviest bucket stays within 8:5 (1.6×) of its fair
         // load (BUCKETS-1); integer ratio, exact value pending calibration.
-        if (ranges::max(histogram) * 5 <= (BUCKETS - 1) * 8) return pivots;
+        if (std::ranges::max(histogram) * 5 <= (BUCKETS - 1) * 8) return pivots;
 
         // Layer 3 — flat fallback: VQSort (zero-gather / countingSort for 1-byte
         // keys) the whole candidate pool, then take BUCKETS-1 equispaced ranks.
         // bit_cast the nested pool to a flat array (same layout, both trivially
         // copyable, equal size) so the sort walks ONE contiguous object — no
         // cross-subarray pointer arithmetic. Same single copy as before.
-        auto flat = bit_cast<array<T, BUCKETS * (BUCKETS - 1)>>(candidates);
+        auto flat = std::bit_cast<std::array<T, BUCKETS * (BUCKETS - 1)>>(candidates);
         baseSort(flat.data(), flat.size());
-        return makeArray<BUCKETS - 1>([&](size_t j) { return flat[(j + 1) * (BUCKETS - 1)]; });
+        return makeArray<BUCKETS - 1>([&](std::size_t j) { return flat[(j + 1) * (BUCKETS - 1)]; });
     };
 
-    inline auto partitioningPhase = []<typename T, size_t BUCKETS>(
-        array<Block<T>, BUCKETS> blocks,
-        array<T, BUCKETS - 1> pivots
-    ) -> array<RunsForBucket<T, BUCKETS>, BUCKETS> {
+    inline auto partitioningPhase = []<typename T, std::size_t BUCKETS>(
+        std::array<Block<T>, BUCKETS> blocks,
+        std::array<T, BUCKETS - 1> pivots
+    ) -> std::array<RunsForBucket<T, BUCKETS>, BUCKETS> {
 
-        array<RunsForBucket<T, BUCKETS>, BUCKETS> runs{};
+        std::array<RunsForBucket<T, BUCKETS>, BUCKETS> runs{};
 
         #pragma omp parallel for
         for (
-            int64_t block_i = 0;
-            block_i < static_cast<int64_t>(BUCKETS);
+            std::int64_t block_i = 0;
+            block_i < static_cast<std::int64_t>(BUCKETS);
             ++block_i
         ) {
-            auto block = blocks[static_cast<size_t>(block_i)];
+            auto block = blocks[static_cast<std::size_t>(block_i)];
 
             // Blocks are sorted: bucket boundaries are upper_bound positions.
             // The runs stay where they are — sub-spans of the original array.
-            array<typename Block<T>::iterator, BUCKETS + 1> bounds{};
+            std::array<typename Block<T>::iterator, BUCKETS + 1> bounds{};
             bounds.front() = block.begin();
             bounds.back()  = block.end();
 
-            for (size_t i = 0; i < BUCKETS - 1; ++i)
-                bounds[i + 1] = upper_bound(bounds[i], bounds.back(), pivots[i]);
+            for (std::size_t i = 0; i < BUCKETS - 1; ++i)
+                bounds[i + 1] = std::upper_bound(bounds[i], bounds.back(), pivots[i]);
 
-            runs[static_cast<size_t>(block_i)] = makeArray<BUCKETS>(
-                [&](size_t i) { return span<T>{bounds[i], bounds[i + 1]}; });
+            runs[static_cast<std::size_t>(block_i)] = makeArray<BUCKETS>(
+                [&](std::size_t i) { return std::span<T>{bounds[i], bounds[i + 1]}; });
         }
 
         return runs;
@@ -2933,14 +2931,14 @@ namespace PVSM { namespace internal {
     // parallel loop that random-accesses offsets[bucket], so a lazy prefix-sum view
     // (there is no std::views scan anyway) would recompute O(BUCKETS) per bucket.
     // This runs once over BUCKETS counts, off the hot path.
-    inline auto bucketOffsetsPhase = []<typename T, size_t BUCKETS>(
-        const array<RunsForBucket<T, BUCKETS>, BUCKETS>& runs
-    ) -> array<size_t, BUCKETS> {
-        array<size_t, BUCKETS> offsets{};
-        size_t acc = 0;
-        for (size_t bucket = 0; bucket < BUCKETS; ++bucket) {
+    inline auto bucketOffsetsPhase = []<typename T, std::size_t BUCKETS>(
+        const std::array<RunsForBucket<T, BUCKETS>, BUCKETS>& runs
+    ) -> std::array<std::size_t, BUCKETS> {
+        std::array<std::size_t, BUCKETS> offsets{};
+        std::size_t acc = 0;
+        for (std::size_t bucket = 0; bucket < BUCKETS; ++bucket) {
             offsets[bucket] = acc;                             // start of this bucket's slice
-            for (size_t block = 0; block < BUCKETS; ++block)
+            for (std::size_t block = 0; block < BUCKETS; ++block)
                 acc += runs[block][bucket].size();             // its size = Σ runs over blocks
         }
         return offsets;
@@ -2974,13 +2972,12 @@ namespace PVSM {
     // `in` is scratched; `out` holds exactly n.
     template <std::size_t B, class T>
     void sort(T* in, T* out, std::size_t n) {
-        using namespace std;
         namespace hn = hwy::HWY_NAMESPACE;
         namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
 
         if (n < B * B) {
             internal::baseSort(in, n);
-            memcpy(out, in, n * sizeof(T));
+            std::memcpy(out, in, n * sizeof(T));
             return;
         }
         const hn::ScalableTag<T> d;
@@ -2996,13 +2993,13 @@ namespace PVSM {
         // One capped cached merge per bucket, straight into its contiguous slot of
         // `out` (the masked final store never overshoots — clean seam, no repair).
         #pragma omp parallel for schedule(dynamic)
-        for (int64_t b = 0; b < static_cast<int64_t>(B); ++b) {
-            vector<ms::RunSpan<hn::ScalableTag<T>>> spans(B);
+        for (std::int64_t b = 0; b < static_cast<std::int64_t>(B); ++b) {
+            std::vector<ms::RunSpan<hn::ScalableTag<T>>> spans(B);
             for (std::size_t blk = 0; blk < B; ++blk) {
                 const auto run = runs[blk][static_cast<std::size_t>(b)];
                 spans[blk] = { run.data(), run.data() + run.size() };
             }
-            ms::merge(d, move(spans),               // default flags = cached + capped
+            ms::merge(d, std::move(spans),          // default flags = cached + capped
                       out + offsets[static_cast<std::size_t>(b)]);
         }
     }

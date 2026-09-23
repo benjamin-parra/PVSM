@@ -33,13 +33,12 @@ namespace PVSM {
     // `in` is scratched; `out` holds exactly n.
     template <std::size_t B, class T>
     void sort(T* in, T* out, std::size_t n) {
-        using namespace std;
         namespace hn = hwy::HWY_NAMESPACE;
         namespace ms = hwy::HWY_NAMESPACE::vmm::internal;
 
         if (n < B * B) {
             internal::baseSort(in, n);
-            memcpy(out, in, n * sizeof(T));
+            std::memcpy(out, in, n * sizeof(T));
             return;
         }
         const hn::ScalableTag<T> d;
@@ -55,13 +54,13 @@ namespace PVSM {
         // One capped cached merge per bucket, straight into its contiguous slot of
         // `out` (the masked final store never overshoots — clean seam, no repair).
         #pragma omp parallel for schedule(dynamic)
-        for (int64_t b = 0; b < static_cast<int64_t>(B); ++b) {
-            vector<ms::RunSpan<hn::ScalableTag<T>>> spans(B);
+        for (std::int64_t b = 0; b < static_cast<std::int64_t>(B); ++b) {
+            std::vector<ms::RunSpan<hn::ScalableTag<T>>> spans(B);
             for (std::size_t blk = 0; blk < B; ++blk) {
                 const auto run = runs[blk][static_cast<std::size_t>(b)];
                 spans[blk] = { run.data(), run.data() + run.size() };
             }
-            ms::merge(d, move(spans),               // default flags = cached + capped
+            ms::merge(d, std::move(spans),          // default flags = cached + capped
                       out + offsets[static_cast<std::size_t>(b)]);
         }
     }
