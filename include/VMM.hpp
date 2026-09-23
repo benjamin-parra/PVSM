@@ -34,9 +34,11 @@
 #include "vmm/kernel/Types.hpp"
 #include "vmm/kernel/LeafOps.hpp"
 #include "vmm/kernel/MergeCore.hpp"
-// tree/ — the K-way merge tree built on the kernel: the 4-way node, the
-// power-of-4 Tree, and the binary-head DualTree that composes two of them.
+// tree/ — the K-way merge tree built on the kernel: the 4-way node (its state,
+// then its refill protocol), the power-of-4 Tree, and the binary-head DualTree
+// that composes two of them.
 #include "vmm/tree/MergerNode.hpp"
+#include "vmm/tree/RefillProtocol.hpp"
 #include "vmm/tree/Tree.hpp"
 #include "vmm/tree/DualTree.hpp"
 // Entry — merge (drive-all) + the streaming pipeline (Passthrough/select/MergeStream).

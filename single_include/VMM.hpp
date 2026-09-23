@@ -915,15 +915,18 @@ HWY_INLINE void mergeToStream(
 HWY_AFTER_NAMESPACE();
 
 PVSM_NO_IF_CONVERSION_END
-// tree/ — the K-way merge tree built on the kernel: the 4-way node, the
-// power-of-4 Tree, and the binary-head DualTree that composes two of them.
+// tree/ — the K-way merge tree built on the kernel: the 4-way node (its state,
+// then its refill protocol), the power-of-4 Tree, and the binary-head DualTree
+// that composes two of them.
 
 // ============================================================================
-//  MergerNode — the 4-way merge node (init/produceBatch/produceStream/refill)
+//  MergerNode — the 4-way merge node: state
 // ============================================================================
 // One node of the K-way merge tree: three binary mergers + four input streams
-// packed in one struct, with the seed/init/produce/refill methods that drive a
-// 4-way merge. Pinned no-if-conversion (NoIfConversion.hpp).
+// packed in one struct, the pair views over them, the wiring the tree sets up
+// (initialize/setLeafReals/attachChild) and the queries it reads. How a node is
+// DRIVEN — seed, init, produce, refill cascade — is its protocol, declared here
+// and defined in RefillProtocol.hpp. Pinned no-if-conversion (NoIfConversion.hpp).
 
 PVSM_NO_IF_CONVERSION_BEGIN
 
@@ -968,65 +971,12 @@ struct MergerNode {
         InputStream<D>& a;
         InputStream<D>& b;
 
-        // Seed the carry from the opposite input (reversed — the descending
-        // carry under RSwapAD). Carry-only kernels hold no other register:
-        // the loadFrom side's first block is loaded by the steady loop
-        // itself, which also masks a sub-W run's single (= final) block.
-        HWY_INLINE void seedCarry(D d, bool maskLeaf) {
-            if (maskLeaf) {
-                // Reverse a local, not m.carry: on SVE m.carry is a CarrySlot and
-                // hn::Reverse would deduce that type instead of converting to Vec.
-                const hn::VFromD<D> seeded =
-                    kernel::loadLeafMaskedSingleRun(d, m.opposite, b.blockEnd, b.realEnd);
-                m.carry = hn::Reverse(d, seeded);
-            } else {
-                m.carry = kernel::loadCarry(d, m.opposite);
-            }
-            m.opposite += hn::Lanes(d);
-        }
-
-        // Routed-cursor invariant (Types.hpp, Merger), seam 1 of 4: leave the
-        // heads routed for the first fill. Guarded: a sub-W run's opposite
-        // already sits ON its block end after the +W advance — routing it
-        // would read past the run (user memory on in-place leaves), and an
-        // at-end cursor is exempt from the invariant anyway. Unrouted yet,
-        // so loadFrom is a's cursor and opposite b's: each is checked against
-        // its OWN end (a raw run's begin may equal the other's end, N1), and
-        // the route records the side for the sided leaf kernel.
-        HWY_INLINE void routeIfLive() {
-            const bool headsLive = m.loadFrom != a.blockEnd && m.opposite != b.blockEnd;
-            if (headsLive) {
-                T* const aHead = m.loadFrom;
-                kernel::routeHeads(m.loadFrom, m.opposite);
-                m.loadFromIsB = (m.loadFrom != aHead);
-            }
-        }
-
-        // Refill the pair's L1 batch from ITS two streams — the single place
-        // where the node-level leaf/internal split lives. Internal pairs
-        // reset the end to capacity first and capture the real fill end (the
-        // kernel only writes the end on full exhaust).
+        // Protocol (RefillProtocol.hpp).
+        HWY_INLINE void seedCarry(D d, bool maskLeaf);   // seed the carry from `opposite`
+        HWY_INLINE void routeIfLive();                   // route the heads for the first fill
         template <Source source, bool mask = false>
-        HWY_INLINE void refill(D d) {
-            if constexpr (source == Source::Leaf) {
-                kernel::mergeRunsToBatch<mask>(d, m, a, b);
-            } else {
-                m.outEnd = m.outCap;
-                m.outEnd = kernel::mergeStreamsToBatch(d, m,
-                                                       a.blockEnd, b.blockEnd,
-                                                       a.exhausted, b.exhausted,
-                                                       m.out, &m.outEnd);
-            }
-        }
-
-        // A child input refilled and its batch moved: swing whichever head
-        // sits on the pre-refill frontier onto the fresh batch, then re-route
-        // (routed-cursor invariant, seam 3 of 4).
-        HWY_INLINE void reseatHead(T* oldEnd, T* fresh) {
-            if      (m.loadFrom == oldEnd) m.loadFrom = fresh;
-            else if (m.opposite == oldEnd) m.opposite = fresh;
-            kernel::routeHeads(m.loadFrom, m.opposite);
-        }
+        HWY_INLINE void refill(D d);                     // refill the pair's L1 batch
+        HWY_INLINE void reseatHead(T* oldEnd, T* fresh); // swing a head onto a refilled input
     };
     HWY_INLINE PairView abPair() { return {ab, in[0], in[1]}; }
     HWY_INLINE PairView cdPair() { return {cd, in[2], in[3]}; }
@@ -1082,11 +1032,6 @@ struct MergerNode {
         in[slot].blockEnd = child.join.outEnd;
     }
 
-    HWY_INLINE void seedPairCarries(D d) {
-        abPair().seedCarry(d, maskLeaf);  abPair().routeIfLive();
-        cdPair().seedCarry(d, maskLeaf);  cdPair().routeIfLive();
-    }
-
     // 4-bit mask: bit i set iff input i is drained — its pair's cursor, in
     // EITHER the loadFrom or opposite role, reached the input's block end
     // (checking both roles closes the opposite-side gap for partial/unequal
@@ -1107,233 +1052,378 @@ struct MergerNode {
                              in[2].blockEnd, in[3].blockEnd);
     }
 
-    template <Source source, bool mask = false>
-    HWY_INLINE void refillPairs(D d) {
-        abPair().template refill<source, mask>(d);
-        cdPair().template refill<source, mask>(d);
-    }
-
-    // Seed the join merger's carry from its (non-empty) cd-side L1 input.
-    // Split out from init because the tree-root init drives the buffers
-    // non-empty BEFORE seeding the carry.
-    void seedJoinCarry(D d) {
-        join.carry = kernel::loadCarry(d, join.opposite);
-        join.opposite += hn::Lanes(d);
-    }
-
-    // One init for the (source, sink) grid — what a fixed-K tree writes as
-    // separate per-role init functions. Seed the pair carries, run the first
-    // pair fills, then seed the join carry — EXCEPT Stream+Internal: with
-    // arbitrary/partial child buffers either L1 buffer can come up EMPTY from
-    // this one-shot fill, and a carry seeded from an empty buffer would read
-    // the MIN guard; driveInitAsRoot first drives both non-empty, then seeds.
-    template <Source source, Sink sink>
-    void init(D d) {
-        seedPairCarries(d);
-        // Leaf fills dispatch ONCE on maskLeaf (constant, perfectly-predicted
-        // branch per merge); internal fills capture the actual fill end so a
-        // partial first batch does not leave outEnd stale at capacity.
-        if constexpr (source == Source::Leaf) {
-            if (maskLeaf) refillPairs<source, true>(d);
-            else          refillPairs<source, false>(d);
-        } else {
-            refillPairs<source>(d);
-        }
-        if constexpr (sink == Sink::Batch || source == Source::Leaf) seedJoinCarry(d);
-    }
-
-    // refillInputs — refill whichever join input (loadFrom and/or opposite)
-    // reached its L1 buffer end, then re-route the heads. The opposite side
-    // mirrors loadFrom (a no-op for equal full chunks; required for unequal/
-    // tiny runs, where the carry seed can leave `opposite` on its end). The
-    // pair gates (batch frontier + exhaust state) are read fresh here each
-    // call and handed back through the out-params so neither the refills nor
-    // the caller's kernel call re-read the four struct fields past the
-    // may_alias stores (measured load overhead — this path runs ~every 2
-    // output blocks, L1 = 2 SIMD blocks). THIS SEAM IS THE MEASURED OPTIMUM
-    // (ledger, pass 3): one driveJoin<Sink> re-measured +0.6% wall deep with
-    // clean methodology, and hoisting the gates across iterations was wall-
-    // neutral but +724 static insns of spill traffic. HWY_FLATTEN keeps the
-    // refill lambda inlined (~1 call/block otherwise).
-    template <Source source, bool mask = false, bool branchyRoot = false>
-    HWY_INLINE HWY_FLATTEN void refillInputs(D d,
-                                             T*& abFrontier, T*& cdFrontier,
-                                             bool& abExhausted, bool& cdExhausted) {
-        abFrontier = ab.outEnd; cdFrontier = cd.outEnd;
-        abExhausted = ab.exhausted; cdExhausted = cd.exhausted;
-        auto refillIfDrained = [&](T*& head) {
-            const bool abDrained = head == abFrontier && !abExhausted;
-            const bool cdDrained = head == cdFrontier && !cdExhausted;
-            if (abDrained) {
-                abPair().template refill<source, mask>(d);  head = ab.out;
-                abFrontier = ab.outEnd; abExhausted = ab.exhausted;
-            } else if (cdDrained) {
-                cdPair().template refill<source, mask>(d);  head = cd.out;
-                cdFrontier = cd.outEnd; cdExhausted = cd.exhausted;
-            }
-        };
-        refillIfDrained(join.loadFrom);
-        refillIfDrained(join.opposite);
-        kernel::routeHeadsRoot<branchyRoot>(join.loadFrom, join.opposite);   // routed-cursor invariant, seam 4 of 4
-    }
-
-    // Produce one batch into the node's output buffer: drive the join merger
-    // until the batch is full or it must yield. An Internal source yields
-    // whenever a child input empties — the returned 4-bit mask tells the caller
-    // which children to refill before re-calling. A Leaf source's inputs are
-    // terminal (mask stays 0). Publishes the fill end in join.outEnd.
-    template <Source source, bool mask = false>
-    HWY_INLINE uint8_t produceBatchLoop(D d) {
-        T* out          = join.out;      // local cursor; join.out stays at the batch start
-        T* outWindowEnd = join.outCap;   // shrinkable fill window end
-        uint8_t childEmpty = 0;
-
-        // in[].blockEnd are stable across the do-while (only the post-return
-        // reseat advances them) — hoist once past the may_alias stores.
-        [[maybe_unused]] T* const in0End = in[0].blockEnd; [[maybe_unused]] T* const in1End = in[1].blockEnd;
-        [[maybe_unused]] T* const in2End = in[2].blockEnd; [[maybe_unused]] T* const in3End = in[3].blockEnd;
-
-        do {
-            T* abFrontier; T* cdFrontier; bool abExhausted; bool cdExhausted;
-            refillInputs<source, mask>(d, abFrontier, cdFrontier, abExhausted, cdExhausted);
-            out = kernel::mergeStreamsToBatch(d, join,
-                            abFrontier, cdFrontier, abExhausted, cdExhausted,
-                            out, &outWindowEnd);
-            if constexpr (source == Source::Internal)
-                childEmpty = emptyMaskFrom(in0End, in1End, in2End, in3End);
-        } while (childEmpty == 0 && out < outWindowEnd);
-
-        join.outEnd = out;   // publish the fill end
-        return childEmpty;
-    }
-
-    // Drive the join merger writing the FINAL output stream (join.out IS the
-    // advancing output cursor, bounded by join.outEnd). Same yield contract as
-    // produceBatchLoop. Shallow roots route branchy (measured — see
-    // OddWay8Branchy.hpp): the standalone WAY=4 root and the odd 8-way subtree
-    // root; deep roots route branchless.
-    template <Source source, bool mask = false, bool cap = false>
-    HWY_INLINE uint8_t produceStreamLoop(D d) {
-        constexpr bool branchyRoot = (source == Source::Leaf);
-        uint8_t childEmpty = 0;
-
-        // in[].blockEnd stable across the do-while — hoist once.
-        [[maybe_unused]] T* const in0End = in[0].blockEnd; [[maybe_unused]] T* const in1End = in[1].blockEnd;
-        [[maybe_unused]] T* const in2End = in[2].blockEnd; [[maybe_unused]] T* const in3End = in[3].blockEnd;
-
-        do {
-            T* abFrontier; T* cdFrontier; bool abExhausted; bool cdExhausted;
-            refillInputs<source, mask, branchyRoot>(d, abFrontier, cdFrontier, abExhausted, cdExhausted);
-            kernel::mergeToStream<branchyRoot, cap>(d, join,
-                            abFrontier, cdFrontier,
-                            abExhausted, cdExhausted, join.outEnd);
-            if constexpr (source == Source::Internal)
-                childEmpty = emptyMaskFrom(in0End, in1End, in2End, in3End);
-        } while (childEmpty == 0 && join.out < join.outEnd);
-
-        return childEmpty;
-    }
-
-    // produceBatch / produceStream — the two intents the tree drives a node with.
-    // Each resolves the runtime `maskLeaf` flag to the compile-time `mask`
-    // template ONCE per call (a runtime branch inside the hot loop instead was
-    // measured 40->70 ops).
-    template <Source source>
-    uint8_t produceBatch(D d) {
-        if constexpr (source == Source::Leaf) {
-            if (maskLeaf) return produceBatchLoop<source, true>(d);
-        }
-        return produceBatchLoop<source, false>(d);
-    }
-    template <Source source, bool cap = false>
-    uint8_t produceStream(D d) {
-        if constexpr (source == Source::Leaf) {
-            if (maskLeaf) return produceStreamLoop<source, true, cap>(d);
-        }
-        return produceStreamLoop<source, false, cap>(d);
-    }
-
-    // Re-fill whichever of the join's L1 buffers is currently EMPTY, continuing
-    // from the present child cursors (an already-produced batch is never
-    // overwritten). Returns whether ANY input was empty-and-refillable — the
-    // root-init drive loops on exactly that fact. The caller reads the
-    // resulting child state via emptyMask() (command/query split).
-    bool refillEmptyJoinInputs(D d) {
-        const bool abEmptyAndRefillable =
-            ab.outEnd == ab.out && !ab.exhausted;
-        const bool cdEmptyAndRefillable =
-            cd.outEnd == cd.out && !cd.exhausted;
-        if (abEmptyAndRefillable) {
-            abPair().template refill<Source::Internal>(d);  join.loadFrom = ab.out;
-        }
-        if (cdEmptyAndRefillable) {
-            cdPair().template refill<Source::Internal>(d);  join.opposite = cd.out;
-        }
-        return abEmptyAndRefillable || cdEmptyAndRefillable;
-    }
-
-    // -- refill cascade (tree traversal): a node refills its OWN drained
-    //    children, recursively, through the `children` link.
-
-    // refill — make this node's output non-empty again. A leaf-merging node
-    // re-merges raw runs; an internal node re-merges its two L1 buffers, then
-    // refills whichever of its children drained.
-    void refill(D d) {
-        if (children.empty()) { produceBatch<Source::Leaf>(d); return; }  // leaf: raw runs
-        reseatDrainedChildren(d, produceBatch<Source::Internal>(d));
-    }
-
     // childDrained — bit `slot` of the mask produceBatch/produceStream return:
     // child `slot` reached its input end during the merge and needs a refill.
     HWY_INLINE static bool childDrained(uint8_t drainedMask, unsigned slot) {
         return (drainedMask >> slot) & 1u;
     }
 
-    // reseatPairHead — child `slot` just refilled: its batch moved; the
-    // feeding pair swings its head and re-routes (PairView::reseatHead).
-    HWY_INLINE void reseatPairHead(unsigned slot, T* oldEnd, T* fresh) {
-        pairFeeding(slot).reseatHead(oldEnd, fresh);
-    }
+    // ---- Protocol (defined in RefillProtocol.hpp) ---------------------------
+    // Seed and init: carries first, then the first pair fills.
+    HWY_INLINE void seedPairCarries(D d);
+    void seedJoinCarry(D d);
+    template <Source source, Sink sink>
+    void init(D d);
 
-    // reseatDrainedChildren — walk the four children once: refill each one the
-    // merge drained (unless already exhausted), swing the pair head onto its
-    // fresh output, and republish its end + exhaust. Read AFTER the refill,
-    // in[slot].blockEnd is still the pre-refill frontier (refill mutates the
-    // child; only attachChild below republishes it) — reading it late keeps the
-    // value out of a register across the recursive call.
-    void reseatDrainedChildren(D d, uint8_t drainedMask) {
-        for (unsigned slot = 0; slot < 4; ++slot) {
-            if (childDrained(drainedMask, slot) && !children[slot].exhausted()) {
-                children[slot].refill(d);
-                reseatPairHead(slot, /*oldEnd=*/in[slot].blockEnd,
-                               /*fresh=*/children[slot].outputCursor());
-            }
-            attachChild(slot, children[slot]);   // republish this child's end + exhaust
-        }
-    }
+    // Produce: drive the join merger into a batch (produceBatch) or the final
+    // output stream (produceStream), refilling the pairs as their L1 batches
+    // drain; returns the 4-bit mask of children to refill before the next call.
+    template <Source source, bool mask = false>
+    HWY_INLINE void refillPairs(D d);
+    template <Source source, bool mask = false, bool branchyRoot = false>
+    HWY_INLINE HWY_FLATTEN void refillInputs(D d, T*& abFrontier, T*& cdFrontier,
+                                             bool& abExhausted, bool& cdExhausted);
+    template <Source source, bool mask = false>
+    HWY_INLINE uint8_t produceBatchLoop(D d);
+    template <Source source, bool mask = false, bool cap = false>
+    HWY_INLINE uint8_t produceStreamLoop(D d);
+    template <Source source>
+    uint8_t produceBatch(D d);
+    template <Source source, bool cap = false>
+    uint8_t produceStream(D d);
+    bool refillEmptyJoinInputs(D d);
 
-    // stepAsRoot — one root batch (this node IS the tree root, WAY>=16): produce
-    // a batch of FINAL output, then refill/reseat whichever children drained.
+    // Refill cascade (tree traversal): a node refills its OWN drained children,
+    // recursively, through the `children` link.
+    void refill(D d);
+    HWY_INLINE void reseatPairHead(unsigned slot, T* oldEnd, T* fresh);
+    void reseatDrainedChildren(D d, uint8_t drainedMask);
     template <bool cap = false>
-    void stepAsRoot(D d) {
-        reseatDrainedChildren(d, produceStream<Source::Internal, cap>(d));
-    }
-
-    // driveInitAsRoot — root init (WAY>=16): fill the root's two L1 buffers,
-    // then drive both non-empty via the steady cascade BEFORE seeding the carry
-    // (a small, refillable child may have produced only the block the pair seed
-    // consumed). Terminating: the leaf level always yields a block or exhausts.
-    void driveInitAsRoot(D d) {
-        init<Source::Internal, Sink::Stream>(d);
-        while (refillEmptyJoinInputs(d)) {
-            uint8_t drained = emptyMask();
-            if (drained == 0) break;           // nothing refillable; exhaust settles below
-            reseatDrainedChildren(d, drained);
-        }
-        seedJoinCarry(d);
-    }
-
+    void stepAsRoot(D d);
+    void driveInitAsRoot(D d);
 };
+
+} // namespace vmm::detail
+
+} // namespace HWY_NAMESPACE
+} // namespace hwy
+HWY_AFTER_NAMESPACE();
+
+PVSM_NO_IF_CONVERSION_END
+
+// ============================================================================
+//  RefillProtocol — how a MergerNode is driven (seed/init/produce/refill)
+// ============================================================================
+// The protocol of the 4-way merge node declared in MergerNode.hpp (which holds
+// its state): seed the carries, init (first pair fills), produce a batch or the
+// final stream while refilling the pairs' L1 batches, and the refill cascade the
+// tree drives through each node's `children`. Out-of-class member definitions:
+// the always-inline ones keep HWY_INLINE, every other one is marked `inline`
+// explicitly (as its in-class definition implicitly was). Pinned no-if-conversion
+// (NoIfConversion.hpp).
+
+PVSM_NO_IF_CONVERSION_BEGIN
+
+HWY_BEFORE_NAMESPACE();
+namespace hwy {
+namespace HWY_NAMESPACE {
+
+namespace vmm::detail {
+
+// Seed the carry from the opposite input (reversed — the descending
+// carry under RSwapAD). Carry-only kernels hold no other register:
+// the loadFrom side's first block is loaded by the steady loop
+// itself, which also masks a sub-W run's single (= final) block.
+template <class D>
+HWY_INLINE void MergerNode<D>::PairView::seedCarry(D d, bool maskLeaf) {
+    if (maskLeaf) {
+        // Reverse a local, not m.carry: on SVE m.carry is a CarrySlot and
+        // hn::Reverse would deduce that type instead of converting to Vec.
+        const hn::VFromD<D> seeded =
+            kernel::loadLeafMaskedSingleRun(d, m.opposite, b.blockEnd, b.realEnd);
+        m.carry = hn::Reverse(d, seeded);
+    } else {
+        m.carry = kernel::loadCarry(d, m.opposite);
+    }
+    m.opposite += hn::Lanes(d);
+}
+
+// Routed-cursor invariant (Types.hpp, Merger), seam 1 of 4: leave the
+// heads routed for the first fill. Guarded: a sub-W run's opposite
+// already sits ON its block end after the +W advance — routing it
+// would read past the run (user memory on in-place leaves), and an
+// at-end cursor is exempt from the invariant anyway. Unrouted yet,
+// so loadFrom is a's cursor and opposite b's: each is checked against
+// its OWN end (a raw run's begin may equal the other's end, N1), and
+// the route records the side for the sided leaf kernel.
+template <class D>
+HWY_INLINE void MergerNode<D>::PairView::routeIfLive() {
+    const bool headsLive = m.loadFrom != a.blockEnd && m.opposite != b.blockEnd;
+    if (headsLive) {
+        T* const aHead = m.loadFrom;
+        kernel::routeHeads(m.loadFrom, m.opposite);
+        m.loadFromIsB = (m.loadFrom != aHead);
+    }
+}
+
+// Refill the pair's L1 batch from ITS two streams — the single place
+// where the node-level leaf/internal split lives. Internal pairs
+// reset the end to capacity first and capture the real fill end (the
+// kernel only writes the end on full exhaust).
+template <class D>
+template <Source source, bool mask>
+HWY_INLINE void MergerNode<D>::PairView::refill(D d) {
+    if constexpr (source == Source::Leaf) {
+        kernel::mergeRunsToBatch<mask>(d, m, a, b);
+    } else {
+        m.outEnd = m.outCap;
+        m.outEnd = kernel::mergeStreamsToBatch(d, m,
+                                               a.blockEnd, b.blockEnd,
+                                               a.exhausted, b.exhausted,
+                                               m.out, &m.outEnd);
+    }
+}
+
+// A child input refilled and its batch moved: swing whichever head
+// sits on the pre-refill frontier onto the fresh batch, then re-route
+// (routed-cursor invariant, seam 3 of 4).
+template <class D>
+HWY_INLINE void MergerNode<D>::PairView::reseatHead(T* oldEnd, T* fresh) {
+    if      (m.loadFrom == oldEnd) m.loadFrom = fresh;
+    else if (m.opposite == oldEnd) m.opposite = fresh;
+    kernel::routeHeads(m.loadFrom, m.opposite);
+}
+
+template <class D>
+HWY_INLINE void MergerNode<D>::seedPairCarries(D d) {
+    abPair().seedCarry(d, maskLeaf);  abPair().routeIfLive();
+    cdPair().seedCarry(d, maskLeaf);  cdPair().routeIfLive();
+}
+
+template <class D>
+template <Source source, bool mask>
+HWY_INLINE void MergerNode<D>::refillPairs(D d) {
+    abPair().template refill<source, mask>(d);
+    cdPair().template refill<source, mask>(d);
+}
+
+// Seed the join merger's carry from its (non-empty) cd-side L1 input.
+// Split out from init because the tree-root init drives the buffers
+// non-empty BEFORE seeding the carry.
+template <class D>
+inline void MergerNode<D>::seedJoinCarry(D d) {
+    join.carry = kernel::loadCarry(d, join.opposite);
+    join.opposite += hn::Lanes(d);
+}
+
+// One init for the (source, sink) grid — what a fixed-K tree writes as
+// separate per-role init functions. Seed the pair carries, run the first
+// pair fills, then seed the join carry — EXCEPT Stream+Internal: with
+// arbitrary/partial child buffers either L1 buffer can come up EMPTY from
+// this one-shot fill, and a carry seeded from an empty buffer would read
+// the MIN guard; driveInitAsRoot first drives both non-empty, then seeds.
+template <class D>
+template <Source source, Sink sink>
+inline void MergerNode<D>::init(D d) {
+    seedPairCarries(d);
+    // Leaf fills dispatch ONCE on maskLeaf (constant, perfectly-predicted
+    // branch per merge); internal fills capture the actual fill end so a
+    // partial first batch does not leave outEnd stale at capacity.
+    if constexpr (source == Source::Leaf) {
+        if (maskLeaf) refillPairs<source, true>(d);
+        else          refillPairs<source, false>(d);
+    } else {
+        refillPairs<source>(d);
+    }
+    if constexpr (sink == Sink::Batch || source == Source::Leaf) seedJoinCarry(d);
+}
+
+// refillInputs — refill whichever join input (loadFrom and/or opposite)
+// reached its L1 buffer end, then re-route the heads. The opposite side
+// mirrors loadFrom (a no-op for equal full chunks; required for unequal/
+// tiny runs, where the carry seed can leave `opposite` on its end). The
+// pair gates (batch frontier + exhaust state) are read fresh here each
+// call and handed back through the out-params so neither the refills nor
+// the caller's kernel call re-read the four struct fields past the
+// may_alias stores (measured load overhead — this path runs ~every 2
+// output blocks, L1 = 2 SIMD blocks). THIS SEAM IS THE MEASURED OPTIMUM
+// (ledger, pass 3): one driveJoin<Sink> re-measured +0.6% wall deep with
+// clean methodology, and hoisting the gates across iterations was wall-
+// neutral but +724 static insns of spill traffic. HWY_FLATTEN keeps the
+// refill lambda inlined (~1 call/block otherwise).
+template <class D>
+template <Source source, bool mask, bool branchyRoot>
+HWY_INLINE HWY_FLATTEN void MergerNode<D>::refillInputs(D d,
+                                                        T*& abFrontier, T*& cdFrontier,
+                                                        bool& abExhausted, bool& cdExhausted) {
+    abFrontier = ab.outEnd; cdFrontier = cd.outEnd;
+    abExhausted = ab.exhausted; cdExhausted = cd.exhausted;
+    auto refillIfDrained = [&](T*& head) {
+        const bool abDrained = head == abFrontier && !abExhausted;
+        const bool cdDrained = head == cdFrontier && !cdExhausted;
+        if (abDrained) {
+            abPair().template refill<source, mask>(d);  head = ab.out;
+            abFrontier = ab.outEnd; abExhausted = ab.exhausted;
+        } else if (cdDrained) {
+            cdPair().template refill<source, mask>(d);  head = cd.out;
+            cdFrontier = cd.outEnd; cdExhausted = cd.exhausted;
+        }
+    };
+    refillIfDrained(join.loadFrom);
+    refillIfDrained(join.opposite);
+    kernel::routeHeadsRoot<branchyRoot>(join.loadFrom, join.opposite);   // routed-cursor invariant, seam 4 of 4
+}
+
+// Produce one batch into the node's output buffer: drive the join merger
+// until the batch is full or it must yield. An Internal source yields
+// whenever a child input empties — the returned 4-bit mask tells the caller
+// which children to refill before re-calling. A Leaf source's inputs are
+// terminal (mask stays 0). Publishes the fill end in join.outEnd.
+template <class D>
+template <Source source, bool mask>
+HWY_INLINE uint8_t MergerNode<D>::produceBatchLoop(D d) {
+    T* out          = join.out;      // local cursor; join.out stays at the batch start
+    T* outWindowEnd = join.outCap;   // shrinkable fill window end
+    uint8_t childEmpty = 0;
+
+    // in[].blockEnd are stable across the do-while (only the post-return
+    // reseat advances them) — hoist once past the may_alias stores.
+    [[maybe_unused]] T* const in0End = in[0].blockEnd; [[maybe_unused]] T* const in1End = in[1].blockEnd;
+    [[maybe_unused]] T* const in2End = in[2].blockEnd; [[maybe_unused]] T* const in3End = in[3].blockEnd;
+
+    do {
+        T* abFrontier; T* cdFrontier; bool abExhausted; bool cdExhausted;
+        refillInputs<source, mask>(d, abFrontier, cdFrontier, abExhausted, cdExhausted);
+        out = kernel::mergeStreamsToBatch(d, join,
+                        abFrontier, cdFrontier, abExhausted, cdExhausted,
+                        out, &outWindowEnd);
+        if constexpr (source == Source::Internal)
+            childEmpty = emptyMaskFrom(in0End, in1End, in2End, in3End);
+    } while (childEmpty == 0 && out < outWindowEnd);
+
+    join.outEnd = out;   // publish the fill end
+    return childEmpty;
+}
+
+// Drive the join merger writing the FINAL output stream (join.out IS the
+// advancing output cursor, bounded by join.outEnd). Same yield contract as
+// produceBatchLoop. Shallow roots route branchy (measured — see
+// OddWay8Branchy.hpp): the standalone WAY=4 root and the odd 8-way subtree
+// root; deep roots route branchless.
+template <class D>
+template <Source source, bool mask, bool cap>
+HWY_INLINE uint8_t MergerNode<D>::produceStreamLoop(D d) {
+    constexpr bool branchyRoot = (source == Source::Leaf);
+    uint8_t childEmpty = 0;
+
+    // in[].blockEnd stable across the do-while — hoist once.
+    [[maybe_unused]] T* const in0End = in[0].blockEnd; [[maybe_unused]] T* const in1End = in[1].blockEnd;
+    [[maybe_unused]] T* const in2End = in[2].blockEnd; [[maybe_unused]] T* const in3End = in[3].blockEnd;
+
+    do {
+        T* abFrontier; T* cdFrontier; bool abExhausted; bool cdExhausted;
+        refillInputs<source, mask, branchyRoot>(d, abFrontier, cdFrontier, abExhausted, cdExhausted);
+        kernel::mergeToStream<branchyRoot, cap>(d, join,
+                        abFrontier, cdFrontier,
+                        abExhausted, cdExhausted, join.outEnd);
+        if constexpr (source == Source::Internal)
+            childEmpty = emptyMaskFrom(in0End, in1End, in2End, in3End);
+    } while (childEmpty == 0 && join.out < join.outEnd);
+
+    return childEmpty;
+}
+
+// produceBatch / produceStream — the two intents the tree drives a node with.
+// Each resolves the runtime `maskLeaf` flag to the compile-time `mask`
+// template ONCE per call (a runtime branch inside the hot loop instead was
+// measured 40->70 ops).
+template <class D>
+template <Source source>
+inline uint8_t MergerNode<D>::produceBatch(D d) {
+    if constexpr (source == Source::Leaf) {
+        if (maskLeaf) return produceBatchLoop<source, true>(d);
+    }
+    return produceBatchLoop<source, false>(d);
+}
+
+template <class D>
+template <Source source, bool cap>
+inline uint8_t MergerNode<D>::produceStream(D d) {
+    if constexpr (source == Source::Leaf) {
+        if (maskLeaf) return produceStreamLoop<source, true, cap>(d);
+    }
+    return produceStreamLoop<source, false, cap>(d);
+}
+
+// Re-fill whichever of the join's L1 buffers is currently EMPTY, continuing
+// from the present child cursors (an already-produced batch is never
+// overwritten). Returns whether ANY input was empty-and-refillable — the
+// root-init drive loops on exactly that fact. The caller reads the
+// resulting child state via emptyMask() (command/query split).
+template <class D>
+inline bool MergerNode<D>::refillEmptyJoinInputs(D d) {
+    const bool abEmptyAndRefillable =
+        ab.outEnd == ab.out && !ab.exhausted;
+    const bool cdEmptyAndRefillable =
+        cd.outEnd == cd.out && !cd.exhausted;
+    if (abEmptyAndRefillable) {
+        abPair().template refill<Source::Internal>(d);  join.loadFrom = ab.out;
+    }
+    if (cdEmptyAndRefillable) {
+        cdPair().template refill<Source::Internal>(d);  join.opposite = cd.out;
+    }
+    return abEmptyAndRefillable || cdEmptyAndRefillable;
+}
+
+// ---- Refill cascade (tree traversal): a node refills its OWN drained
+//      children, recursively, through the `children` link.
+
+// refill — make this node's output non-empty again. A leaf-merging node
+// re-merges raw runs; an internal node re-merges its two L1 buffers, then
+// refills whichever of its children drained.
+template <class D>
+inline void MergerNode<D>::refill(D d) {
+    if (children.empty()) { produceBatch<Source::Leaf>(d); return; }  // leaf: raw runs
+    reseatDrainedChildren(d, produceBatch<Source::Internal>(d));
+}
+
+// reseatPairHead — child `slot` just refilled: its batch moved; the
+// feeding pair swings its head and re-routes (PairView::reseatHead).
+template <class D>
+HWY_INLINE void MergerNode<D>::reseatPairHead(unsigned slot, T* oldEnd, T* fresh) {
+    pairFeeding(slot).reseatHead(oldEnd, fresh);
+}
+
+// reseatDrainedChildren — walk the four children once: refill each one the
+// merge drained (unless already exhausted), swing the pair head onto its
+// fresh output, and republish its end + exhaust. Read AFTER the refill,
+// in[slot].blockEnd is still the pre-refill frontier (refill mutates the
+// child; only attachChild below republishes it) — reading it late keeps the
+// value out of a register across the recursive call.
+template <class D>
+inline void MergerNode<D>::reseatDrainedChildren(D d, uint8_t drainedMask) {
+    for (unsigned slot = 0; slot < 4; ++slot) {
+        if (childDrained(drainedMask, slot) && !children[slot].exhausted()) {
+            children[slot].refill(d);
+            reseatPairHead(slot, /*oldEnd=*/in[slot].blockEnd,
+                           /*fresh=*/children[slot].outputCursor());
+        }
+        attachChild(slot, children[slot]);   // republish this child's end + exhaust
+    }
+}
+
+// stepAsRoot — one root batch (this node IS the tree root, WAY>=16): produce
+// a batch of FINAL output, then refill/reseat whichever children drained.
+template <class D>
+template <bool cap>
+inline void MergerNode<D>::stepAsRoot(D d) {
+    reseatDrainedChildren(d, produceStream<Source::Internal, cap>(d));
+}
+
+// driveInitAsRoot — root init (WAY>=16): fill the root's two L1 buffers,
+// then drive both non-empty via the steady cascade BEFORE seeding the carry
+// (a small, refillable child may have produced only the block the pair seed
+// consumed). Terminating: the leaf level always yields a block or exhausts.
+template <class D>
+inline void MergerNode<D>::driveInitAsRoot(D d) {
+    init<Source::Internal, Sink::Stream>(d);
+    while (refillEmptyJoinInputs(d)) {
+        uint8_t drained = emptyMask();
+        if (drained == 0) break;           // nothing refillable; exhaust settles below
+        reseatDrainedChildren(d, drained);
+    }
+    seedJoinCarry(d);
+}
 
 } // namespace vmm::detail
 

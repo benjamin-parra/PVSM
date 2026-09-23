@@ -29,7 +29,8 @@ Which header holds what. Concept notes link here; this links back to the files.
 | the merge kernels (`mergeCore`, `mergeRunsToBatch`, `mergeStreamsToBatch`, `mergeToStream`) | `include/vmm/kernel/MergeCore.hpp` |
 | odd 8-way branchy-root variant | `include/vmm/kernel/OddWay8Branchy.hpp` |
 | **tree/** — the K-way merge tree | |
-| the 4-way node (`MergerNode`: seed/init/produce/refill cascade) | `include/vmm/tree/MergerNode.hpp` |
+| the 4-way node's state (`MergerNode`: mergers, inputs, pair views, wiring) | `include/vmm/tree/MergerNode.hpp` |
+| the node's protocol (seed / init / produce / refill cascade) | `include/vmm/tree/RefillProtocol.hpp` |
 | the power-of-4 `Tree` (build / `driveTo` / pull) | `include/vmm/tree/Tree.hpp` |
 | the binary-head `DualTree` (8/32/128: two power-of-4 subtrees + head) | `include/vmm/tree/DualTree.hpp` |
 | **entry** | |
