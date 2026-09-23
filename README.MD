@@ -15,17 +15,14 @@ no overshoot.
 ## Performance
 
 Measured on **Patagon** (AMD EPYC 9534, 64 cores, AVX-512, 12 memory channels).
-The full data — every sorter, key type and size — lives in
-[`bench/results/patagon/`](bench/results/patagon/); the figures below are rendered
-straight from those CSVs by
-[`bench/plot_patagon_figures.py`](bench/plot_patagon_figures.py).
+The benchmarks, the full data — every sorter, key type and size — and the figures
+rendered from it live in the separate **pvsm-bench** repository; this repository
+holds only the library.
 
 **Throughput depends on problem size.** Sample-merge builds a bucket/merge tree
 whose fixed cost is amortized over `N`: on tiny inputs that setup dominates, but as
 `N` grows PVSM overtakes the parallel field around ~300K–1M keys and leads the nearest
 rival (ips4o) by up to ~5.5×, narrowing to ~2.8× at 256M as memory bandwidth binds.
-
-![Throughput vs. problem size — PVSM overtakes the parallel field near 300K–1M keys and leads the nearest rival by up to ~5.5×.](bench/results/figures/throughput.png)
 
 **It stays the fastest line across the whole thread sweep.** PVSM's *serial* core
 already rivals vqsort — the fastest single-thread sorter, which ships no parallel
@@ -33,13 +30,9 @@ scheme — and with threads it pulls away. The honest trade-off: PVSM's parallel
 *speed-up factor* is smaller than its rivals', precisely because its serial baseline
 is already several× faster; the win is in absolute time, not scaling efficiency.
 
-![Parallel scaling — PVSM is the fastest line at every thread count from 1 to 64.](bench/results/figures/scaling.png)
-
 **And it does the work for far less energy** (RAPL package) — 4.6–38× less than the
 parallel field per element here, which is the whole motivation for vectorized
 sorting.
-
-![Energy per element — PVSM uses 4.6–38× less energy than the parallel field.](bench/results/figures/energy.png)
 
 **It holds up on every input shape, not just uniform random.** The pivot phase guards
 against skew (median candidates, a balance check, an equispaced-rank fallback), so
@@ -47,18 +40,14 @@ sorted, reversed and skewed inputs barely move PVSM — a 1.16× spread across n
 distributions — while it keeps a 3.1–5.4× lead over ips4o. The one case that still hurts is
 very low cardinality (heavy duplicates); see [07-weaknesses](docs/07-weaknesses-and-mitigations.md).
 
-![Robustness across nine input distributions — PVSM stays flat where structured inputs would bias a naive sample sort.](bench/results/figures/distributions.png)
-
 **Why the merge is a tree.** The multiway merge was chosen by measuring it against the
 alternatives. A heap / priority-queue and pairwise `std::merge` blow up as the number of
 runs grows; re-sorting the concatenation (concat + vqsort) is competitive in cache but
 degrades with size — whereas the VMM tree is essentially size-invariant and wins at
 scale. (`gnu_multiway_merge`, a scalar loser-tree, tracks the heap curve.)
 
-![VMM vs. the merge alternatives — by number of runs (left) and by problem size (right).](bench/results/figures/merge_kernels.png)
-
-Figures are `i32` keys at full load; other key types (`i8`..`i64`, `f32`/`f64`) and
-sizes are in the CSVs. These are single-node numbers — a multi-threaded Origami
+Numbers are `i32` keys at full load; other key types (`i8`..`i64`, `f32`/`f64`) and
+sizes are in pvsm-bench. These are single-node numbers — a multi-threaded Origami
 comparison is still open (see `docs/`).
 
 ## API
@@ -98,10 +87,10 @@ include/                 split source (canonical, header-only)
   pvsm/                   the sample-sort phases (Hardware, CountingSort, Phases);
                           the driver lives in PVSM.hpp
 single_include/          GENERATED single-file amalgamations: PVSM.hpp, VMM.hpp
-tools/                   amalgamate.py (regenerate single_include) + check_equiv.sh
-tests/                   pvsm_check.cpp — correctness (ctest target `pvsm_check`)
-bench/                   pvsm_bench.cpp + scripts/ results/ plots/
-third_party/             OPTIONAL, not tracked — see "Origami" below
+tools/                   dev tools: amalgamate.py (regenerate single_include),
+                         check_equiv.sh, the codegen gate (asm_gate.sh + gate_probe.cpp)
+                         and the G2 timer (pvsm_bench.cpp + g2_bench.sh)
+tests/                   correctness suite (ctest)
 ```
 
 Public namespaces are top-level `PVSM` / `VMM`; the internals live in
@@ -134,7 +123,7 @@ pacman -S --needed cmake gcc highway cpuinfo
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ./bin/pvsm_check                                 # ctest target; "TOTAL: N pass, 0 fail"
-./bin/pvsm_bench <B> <threads> <full|lowcard> <n> <reps>
+./bin/pvsm_bench <B> <threads> <full|lowcard> <n> <reps>   # G2 timer
 ```
 
 Executables land in `bin/` (gitignored). The header-only `pvsm` INTERFACE target
@@ -167,12 +156,9 @@ PVSM::sort<64>(in, out, n);     // 64 buckets
   `VMM::merge` for zero overshoot, compares `VMM::merge`/`StreamW`/`PVSM::sort`
   against `std::sort` for many run/bucket shapes and sizes (1- and 8-thread), and
   is AddressSanitizer-clean.
-- `pvsm_bench` compares `PVSM::sort` against `std::sort`. Experimental CSV/figures
-  go under `bench/results/` and `bench/plots/` (gitignored). The one exception is the
-  **canonical Patagon headline set** — the CSVs in
-  [`bench/results/patagon/`](bench/results/patagon/), the figures rendered from them,
-  and [`plot_patagon_figures.py`](bench/plot_patagon_figures.py) — tracked and shown
-  under [Performance](#performance).
+- `pvsm_bench` (in `tools/`) is the minimal `PVSM::sort<B>` timer the G2 performance
+  gate (`tools/g2_bench.sh`) runs. Comparisons against other sorters, and all
+  published results, live in the pvsm-bench repository.
 
 ## Attribution
 
@@ -187,12 +173,6 @@ map what comes from the paper and what is added here.
 
 ## License
 
-This library (`include/`, `single_include/`, `tools/`, `tests/`, `bench/`) is
-**MIT** — see [LICENSE](LICENSE).
-
-**Origami is not bundled.** The `pvsm_bench` benchmark can optionally compare
-against [Origami](https://github.com/arif-arman/origami-sort) (Arman & Loguinov,
-Texas A&M), which is **GPLv3** and therefore not distributed with this MIT
-library. To enable the comparison, place its headers under `third_party/origami/`
-and configure with `-DPVSM_BENCH_ORIGAMI=ON`; the default build needs no Origami
-and `third_party/origami/` is gitignored.
+This library (`include/`, `single_include/`, `tools/`, `tests/`) is
+**MIT** — see [LICENSE](LICENSE). No Origami code is included (Origami is GPLv3;
+the optional comparison against it lives in pvsm-bench).

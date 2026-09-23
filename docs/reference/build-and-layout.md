@@ -42,14 +42,13 @@ pacman -S --needed cmake gcc highway cpuinfo    # Arch / WSL
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ./bin/pvsm_check                                 # prints: TOTAL: N pass, 0 fail
-./bin/pvsm_bench <B> <threads> <full|lowcard> <n> <reps>
+./bin/pvsm_bench <B> <threads> <full|lowcard> <n> <reps>   # G2 timer
 ```
 
 - Built executables land in `bin/` (gitignored).
 - `-DPVSM_MEM_CHANNELS=N` sets the memory-channel knob (unused by the auto rule since
   the per-thread-L3 policy; [[05-choosing-B]]).
-- The Origami comparison in `pvsm_bench` is **optional and off by default** (Origami is
-  GPLv3 and not bundled). Place its headers under `third_party/origami/` and configure
-  with `-DPVSM_BENCH_ORIGAMI=ON` to enable it.
+- `pvsm_bench` (`tools/pvsm_bench.cpp`) only times `PVSM::sort<B>` for the G2 gate
+  (`tools/g2_bench.sh`). Benchmarks against other sorters live in pvsm-bench.
 
 Reference: [[source-map]] and [[api]].

@@ -5,7 +5,7 @@ tags: [reference]
 
 # Test machines
 
-The benchmark platforms referenced in `bench/results/` and throughout the docs.
+The benchmark platforms referenced in the pvsm-bench results and throughout the docs.
 Listed **by specification** so results are reproducible without access to the
 specific host. Two axes drive most of the sort's behaviour and are called out per
 machine: **SIMD width** (AVX2 vs AVX-512) and **memory channels** (the auto-bucket

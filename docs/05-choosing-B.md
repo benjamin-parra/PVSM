@@ -44,11 +44,11 @@ with `OMP_PROC_BIND=close` the first `min(T, P_L3)` threads share one L3.
 
 ## Where the rule comes from
 
-Full sweeps (`tools/oracle.cpp`, sort-only, best-of-5) of `B` from `T/2` to `8T` (and
+Full sweeps (the `oracle` tool of the pvsm-bench repository, sort-only, best-of-5) of `B` from `T/2` to `8T` (and
 more where needed) for int32/int64 at `n` = 2^24, 2^26, 2^28 on a 6c/12t 2-channel Zen3
 desktop (T = 1, 2, 3, 4, 6, 12), a 32-core 8-channel Zen3 (T = 1, 8, 12, 16, 24, 32) and
 a 64-core 12-channel Zen4 (T = 1, 16, 24, 32, 48, 64). The full tables are in
-`tools/probe_results/A-REPORT.md`. Worst loss of the rule against the per-point best
+pvsm-bench (`probe_results/A-REPORT.md`). Worst loss of the rule against the per-point best
 `B`: 8.4% (desktop), 4.8%, 1.5%; the previous `l3Total / share` rule lost up to 60%.
 
 The earlier belief that a few-channel machine wants `B = T` did not survive the sweep:

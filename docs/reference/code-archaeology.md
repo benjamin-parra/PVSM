@@ -7,7 +7,8 @@ here and in the design docs** ([04-how-the-merge-works](../04-how-the-merge-work
 [06-why-this-design](../06-why-this-design.md),
 [07-weaknesses-and-mitigations](../07-weaknesses-and-mitigations.md)).
 This ledger preserves every quantified fact that was trimmed, keyed by where
-it used to live, so nothing measured is lost.
+it used to live, so nothing measured is lost. Paths under `bench/` (e.g.
+`bench/kernel_forms.cpp`) refer to the pvsm-bench repository since 0.1.0.
 
 ## kernel/LeafOps.hpp
 
