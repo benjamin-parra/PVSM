@@ -19,7 +19,7 @@ target_compile_options(pvsm_check PRIVATE -O3 -march=native -fpermissive -w)
 
 target_link_libraries(pvsm_check PRIVATE
   pvsm
-  ${HWY_CONTRIB_LIB} ${HWY_LIB} ${CPUINFO_LIB}
+  ${HWY_CONTRIB_LIB} ${HWY_LIB}
   OpenMP::OpenMP_CXX Threads::Threads atomic)
 
 add_test(NAME pvsm_check COMMAND pvsm_check)
@@ -30,7 +30,7 @@ target_compile_options(pivot_robustness PRIVATE -O3 -march=native -fpermissive -
 
 target_link_libraries(pivot_robustness PRIVATE
   pvsm
-  ${HWY_CONTRIB_LIB} ${HWY_LIB} ${CPUINFO_LIB}
+  ${HWY_CONTRIB_LIB} ${HWY_LIB}
   OpenMP::OpenMP_CXX Threads::Threads atomic)
 
 add_test(NAME pivot_robustness COMMAND pivot_robustness)
@@ -45,7 +45,7 @@ target_compile_options(n1_layout PRIVATE -O3 -march=native -fpermissive -w)
 
 target_link_libraries(n1_layout PRIVATE
   pvsm
-  ${HWY_CONTRIB_LIB} ${HWY_LIB} ${CPUINFO_LIB}
+  ${HWY_CONTRIB_LIB} ${HWY_LIB}
   OpenMP::OpenMP_CXX Threads::Threads atomic)
 
 add_test(NAME n1_layout COMMAND n1_layout)
@@ -60,7 +60,7 @@ target_compile_options(inf_check PRIVATE -O3 -march=native -fpermissive -w)
 
 target_link_libraries(inf_check PRIVATE
   pvsm
-  ${HWY_CONTRIB_LIB} ${HWY_LIB} ${CPUINFO_LIB}
+  ${HWY_CONTRIB_LIB} ${HWY_LIB}
   OpenMP::OpenMP_CXX Threads::Threads atomic)
 
 add_test(NAME inf_check COMMAND inf_check)

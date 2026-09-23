@@ -16,18 +16,18 @@
 #   tools/asm_gate.sh snap <label>      compile + snapshot into .gate/<label>/
 #   tools/asm_gate.sh diff <A> <B>      compare snapshots, verdict on stdout
 #
-# Env: CXX (default g++), CPUINFO_INC (default ~/SampleMerge/external/include).
+# Env: CXX (default g++), EXTRA_INC (optional extra include dir, e.g. a local Highway).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 gate="$root/.gate"
 CXX=${CXX:-g++}
-CPUINFO_INC=${CPUINFO_INC:-$HOME/SampleMerge/external/include}
+EXTRA_INC=${EXTRA_INC:-}
 FLAGS="-O3 -march=native -std=c++23 -fopenmp -c"
 
 snap() {
   local out="$gate/$1"
   mkdir -p "$out"
-  $CXX $FLAGS -I "$root/include" -I "$CPUINFO_INC" \
+  $CXX $FLAGS -I "$root/include" ${EXTRA_INC:+-I "$EXTRA_INC"} \
       "$root/tools/gate_probe.cpp" -o "$out/probe.o"
   objdump -d --no-show-raw-insn "$out/probe.o" > "$out/raw.txt"
   nm -S --size-sort --defined-only "$out/probe.o" | awk '{$1=""; print}' > "$out/sizes.txt"

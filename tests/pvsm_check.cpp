@@ -20,9 +20,9 @@
 // repeated under 8 threads to stress the parallel seam.
 //
 // Build:  g++ -O3 -march=native -fpermissive -w -std=c++23 pvsm_check.cpp \
-//             -lhwy_contrib -lhwy -lcpuinfo -fopenmp -o pvsm_check
+//             -lhwy_contrib -lhwy -fopenmp -o pvsm_check
 // ASan :  g++ -O1 -g -fsanitize=address -march=native -fpermissive -w -std=c++23 \
-//             pvsm_check.cpp -lhwy_contrib -lhwy -lcpuinfo -fopenmp -o pvsm_check_asan
+//             pvsm_check.cpp -lhwy_contrib -lhwy -fopenmp -o pvsm_check_asan
 //         ASAN_OPTIONS=detect_leaks=0 ./pvsm_check_asan
 #include "PVSM.hpp"
 

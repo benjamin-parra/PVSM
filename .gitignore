@@ -14,8 +14,8 @@ cmake_install.cmake
 Makefile
 _deps/
 
-# Dependencies. Highway and cpuinfo are system-installed (found via
-# find_library). external/ guards a stray local bundle.
+# Dependencies. Highway is system-installed (found via find_library).
+# external/ guards a stray local bundle.
 external/
 
 # Dev scratch by file type (tooling drivers, asm dumps, captured data).

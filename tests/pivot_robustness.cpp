@@ -20,7 +20,7 @@
 //
 // Build (from repo root):
 //   g++ -O3 -march=native -fpermissive -w -std=c++23 -Iinclude \
-//       tests/pivot_robustness.cpp -lhwy_contrib -lhwy -lcpuinfo -fopenmp \
+//       tests/pivot_robustness.cpp -lhwy_contrib -lhwy -fopenmp \
 //       -o /tmp/pivot_robustness
 #include "PVSM.hpp"
 
