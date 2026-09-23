@@ -2430,7 +2430,8 @@ namespace PVSM { namespace detail {
     // parallelFor(n, f) — f(i) for every i in [0, n) across the OpenMP team. `n` is
     // a std::size_t or a Count<N>; with a Count the trip count stays a compile-time
     // constant inside the outlined loop, as a literal bound would. The callers mark
-    // f [[gnu::always_inline]]: the outlined loop calls f through a reference, and a
+    // f __attribute__((always_inline)) (after the parameter list: accepted by GCC and
+    // Clang in C++20 and C++23): the outlined loop calls f through a reference, and a
     // large body (the partition's unrolled upper_bound chain) would otherwise stay an
     // out-of-line call per iteration.
     template <Schedule schedule = Schedule::Static, class Count, class F>
@@ -2882,7 +2883,7 @@ namespace PVSM { namespace detail {
                          (i + 1) * size / BUCKETS - i * size / BUCKETS };
             });
 
-            parallelFor(Count<BUCKETS>{}, [&] [[gnu::always_inline]] (std::size_t i) {
+            parallelFor(Count<BUCKETS>{}, [&](std::size_t i) __attribute__((always_inline)) {
                 auto block = blocks[i];
                 baseSort(block.data(), block.size());
             });
@@ -2950,7 +2951,7 @@ namespace PVSM { namespace detail {
 
             std::array<RunsForBucket<T, BUCKETS>, BUCKETS> runs{};
 
-            parallelFor(Count<BUCKETS>{}, [&] [[gnu::always_inline]] (std::size_t block_i) {
+            parallelFor(Count<BUCKETS>{}, [&](std::size_t block_i) __attribute__((always_inline)) {
                 auto block = blocks[block_i];
 
                 // Blocks are sorted: bucket boundaries are upper_bound positions.
@@ -3020,6 +3021,15 @@ namespace PVSM { namespace detail {
 //     `in`, mutating it. The sorted result is written to `out`.
 //   * `out` holds EXACTLY `n` items; ANY alignment (the capped merge never
 //     overshoots).
+//   * Keys: u8/i8 .. u64/i64, f32/f64. Floats may hold ±inf; NaN is NOT supported
+//     (no total order). The sort is not stable: equal keys (e.g. -0.0 and +0.0)
+//     come out in no particular order.
+//   * STACK: sort<B> keeps its B x B tables (the runs table, the pivot candidates)
+//     on the CALLING thread's stack: ~2.1 MB for sort<256, int64_t>, ~8.4 MB for
+//     sort<512, int64_t> — more than the default 8 MB main-thread stack on Linux,
+//     and far more than a typical secondary or OpenMP worker thread gets. The auto
+//     entry never picks more than 256 (detail::MAX_AUTO_BUCKETS); call an explicit
+//     sort<512> only from a thread with a large enough stack.
 
 namespace PVSM {
 
@@ -3048,7 +3058,8 @@ namespace PVSM {
 
         // One capped cached merge per bucket, straight into its contiguous slot of
         // `out` (the masked final store never overshoots — clean seam, no repair).
-        detail::parallelFor<detail::Schedule::Dynamic>(detail::Count<B>{}, [&] [[gnu::always_inline]] (std::size_t b) {
+        detail::parallelFor<detail::Schedule::Dynamic>(detail::Count<B>{},
+                                                       [&](std::size_t b) __attribute__((always_inline)) {
             std::vector<ms::RunSpan<hn::ScalableTag<T>>> spans(B);
             for (std::size_t blk = 0; blk < B; ++blk) {
                 const auto run = runs[blk][b];

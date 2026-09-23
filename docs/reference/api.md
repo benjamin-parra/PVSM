@@ -25,6 +25,11 @@ template <class T>                std::vector<T> sort(T* in, std::size_t n); // 
 
 - `in` is **scratched** (the block sort runs in place inside it).
 - `out` holds **exactly `n`** items, at **any alignment**.
+- **Stack:** `sort<B>` keeps its `B x B` tables (runs, pivot candidates) on the calling
+  thread's stack: ~2.1 MB for `sort<256, int64_t>`, **~8.4 MB for `sort<512, int64_t>`**,
+  which overflows the default 8 MB main-thread stack. The auto entry never picks more
+  than 256; call an explicit `sort<512>` only from a thread with a large enough stack.
+- Not stable: equal keys (e.g. `-0.0` and `+0.0`) come out in no particular order.
 - `B` is a power of two; omit it for the auto pick ([[05-choosing-B]]), which reads the
   `Profile` below.
 

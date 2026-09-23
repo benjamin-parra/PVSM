@@ -27,6 +27,15 @@
 //     `in`, mutating it. The sorted result is written to `out`.
 //   * `out` holds EXACTLY `n` items; ANY alignment (the capped merge never
 //     overshoots).
+//   * Keys: u8/i8 .. u64/i64, f32/f64. Floats may hold ±inf; NaN is NOT supported
+//     (no total order). The sort is not stable: equal keys (e.g. -0.0 and +0.0)
+//     come out in no particular order.
+//   * STACK: sort<B> keeps its B x B tables (the runs table, the pivot candidates)
+//     on the CALLING thread's stack: ~2.1 MB for sort<256, int64_t>, ~8.4 MB for
+//     sort<512, int64_t> — more than the default 8 MB main-thread stack on Linux,
+//     and far more than a typical secondary or OpenMP worker thread gets. The auto
+//     entry never picks more than 256 (detail::MAX_AUTO_BUCKETS); call an explicit
+//     sort<512> only from a thread with a large enough stack.
 
 namespace PVSM {
 
