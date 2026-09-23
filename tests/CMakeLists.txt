@@ -8,6 +8,7 @@
 #                      Layer-1-median-only on skewed / low-cardinality / sorted
 #                      inputs, plus end-to-end permutation correctness. Exits
 #                      nonzero only on a correctness failure (imbalance is reported).
+#   inf_check        — ±inf keys (f32/f64) through PVSM::sort and VMM::merge.
 #
 # Includes resolve through the `pvsm` INTERFACE target (its INTERFACE include dir
 # is the repo's include/, which carries the split include/pvsm + include/vmm).
@@ -48,3 +49,18 @@ target_link_libraries(n1_layout PRIVATE
   OpenMP::OpenMP_CXX Threads::Threads atomic)
 
 add_test(NAME n1_layout COMMAND n1_layout)
+
+# inf_check — ±inf in f32/f64: PVSM::sort<B>/auto (n not a multiple of W, up to
+# the multiway merge; all-+inf / all--inf inputs) and VMM::merge with K not a
+# power of 4 and whole +inf/-inf runs, element-wise vs std::sort. The float
+# sentinels must be ±infinity, not max()/lowest(). "TOTAL: N pass, M fail".
+add_executable(inf_check inf_check.cpp)
+
+target_compile_options(inf_check PRIVATE -O3 -march=native -fpermissive -w)
+
+target_link_libraries(inf_check PRIVATE
+  pvsm
+  ${HWY_CONTRIB_LIB} ${HWY_LIB} ${CPUINFO_LIB}
+  OpenMP::OpenMP_CXX Threads::Threads atomic)
+
+add_test(NAME inf_check COMMAND inf_check)
