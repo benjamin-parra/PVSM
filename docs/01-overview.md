@@ -30,7 +30,7 @@ the sorted buckets gives the sorted array -- no final shuffle.
 
 - `PVSM::sort(...)` is the whole pipeline. See [[02-quickstart]] to call it and
   [[03-how-the-sort-works]] to understand it.
-- The phases (block-sort, pivots, partition, bucket-offsets) are small named lambdas you
+- The phases (block-sort, pivots, partition, bucket-offsets) are small named function objects you
   can read or swap one at a time. See [[03-how-the-sort-works]].
 
 Next: [[02-quickstart]].

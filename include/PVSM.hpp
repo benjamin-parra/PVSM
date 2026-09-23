@@ -13,12 +13,13 @@
 // The out-of-place sample-merge sort: cached stores straight into a contiguous
 // output slice, NO non-temporal stores, NO padded pool, NO copyback.
 //
-// PVSM::sort IS the pipeline: it calls the four phase lambdas (pvsm/Phases.hpp)
+// PVSM::sort IS the pipeline: it calls the four phase objects (pvsm/Phases.hpp)
 // in order, then merges each bucket's runs into `out` with the capped (masked-
-// store) merge. The phases are NAMED, isolated lambdas — not inlined here and not
-// passed as parameters — precisely so a phase can be swapped cleanly in ONE place
-// when experimenting (edit the lambda; the pipeline picks it up). Count<B> keeps B
-// a compile-time constant, so makeArray and the per-bucket loops still fully unroll.
+// store) merge. The phases are NAMED, isolated function objects — not inlined here
+// and not passed as parameters — precisely so a phase can be swapped cleanly in ONE
+// place when experimenting (edit the object; the pipeline picks it up). Count<B>
+// keeps B a compile-time constant, so makeArray and the per-bucket loops still
+// fully unroll.
 //
 // CONTRACT (all forms):
 //   * `in` is SCRATCHED — the block-sort phase sorts the blocks IN PLACE inside
@@ -29,7 +30,7 @@
 namespace PVSM {
 
     // sort<B>(in, out, n) — THE pipeline. B is the bucket count (power of two). Calls
-    // the phase lambdas (pvsm/Phases.hpp) in order, then the capped per-bucket merge.
+    // the phase objects (pvsm/Phases.hpp) in order, then the capped per-bucket merge.
     // `in` is scratched; `out` holds exactly n.
     template <std::size_t B, class T>
     void sort(T* in, T* out, std::size_t n) {
@@ -43,7 +44,7 @@ namespace PVSM {
         }
         const hn::ScalableTag<T> d;
 
-        // Pipeline: call the phase lambdas in order. Count<B> keeps B a compile-time
+        // Pipeline: call the phase objects in order. Count<B> keeps B a compile-time
         // constant, deducible, so no .operator()<B> at the seam.
         auto blocks = detail::blockSortPhase(detail::Count<B>{}, in, n);  // sorts `in` in place
         auto pivots = detail::pivotSelectionPhase(blocks);

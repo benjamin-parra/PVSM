@@ -40,7 +40,7 @@ ideas get full names.
 ## Phases (the sort)
 
 block-sort `->` pivot-selection `->` partition `->` bucket-offsets `->` merge. The four
-phase lambdas (the last, `bucketOffsetsPhase`, owns the output layout) plus the merge.
+phase objects (the last, `bucketOffsetsPhase`, owns the output layout) plus the merge.
 See [[03-how-the-sort-works]].
 
 ## Configuration

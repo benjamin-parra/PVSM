@@ -27,7 +27,7 @@ runs[block][bucket]
 out (n elements, sorted)
 ```
 
-Source: the driver and the public API are in `include/PVSM.hpp`; the phase lambdas
+Source: the driver and the public API are in `include/PVSM.hpp`; the phase objects
 are in `include/pvsm/Phases.hpp`. See [[api]].
 
 ## A worked example
@@ -112,12 +112,13 @@ The merge is the **capped** path: its final SIMD store stops exactly at the buck
 end, so bucket 0 never writes into bucket 1's slice. No repair pass, no copy-back.
 See [[04-how-the-merge-works]] and [[glossary]] (capped store).
 
-## Why the phases are named lambdas
+## Why the phases are named function objects
 
 The four phases (`blockSortPhase`, `pivotSelectionPhase`, `partitioningPhase`,
-`bucketOffsetsPhase`) are small named lambdas in `include/pvsm/Phases.hpp`. `PVSM::sort`
-calls them in order, then runs the capped per-bucket merge; to experiment with one, you
-edit that one lambda -- nothing is passed by parameter. The last phase,
+`bucketOffsetsPhase`) are small named function objects (`inline constexpr` instances of
+tiny structs) in `include/pvsm/Phases.hpp`. `PVSM::sort` calls them in order, then runs
+the capped per-bucket merge; to experiment with one, you edit that one object -- nothing
+is passed by parameter. The last phase,
 `bucketOffsetsPhase`, is the exclusive prefix-sum of bucket sizes and owns the
 **output-layout policy** (contiguous by default -- `out` holds exactly `n`; swap it to
 pad or align each bucket's slice).

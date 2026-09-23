@@ -13,7 +13,7 @@ Which header holds what. Concept notes link here; this links back to the files.
 |---------|------|
 | public API + driver (`sort<B>`, the auto `sort`) | `include/PVSM.hpp` |
 | `Config` / `Profile` / `init`, the auto-B rule (`autoBucketCount`) | `include/pvsm/Profile.hpp` |
-| the four phase lambdas (block-sort / pivots / partition / bucket-offsets) + `Count<B>` + `baseSort` | `include/pvsm/Phases.hpp` |
+| the four phase function objects (block-sort / pivots / partition / bucket-offsets) + `Count<B>` + `baseSort` | `include/pvsm/Phases.hpp` |
 | cache topology from the OS (L3 size/sharers/instances, L1d) | `include/pvsm/Hardware.hpp` |
 | `u8`/`i8` counting-sort base case | `include/pvsm/CountingSort.hpp` |
 
