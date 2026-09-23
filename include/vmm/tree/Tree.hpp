@@ -5,13 +5,10 @@
 // ============================================================================
 // The shared sizing/allocation prelude and the Tree class: a power-of-4
 // tree that owns its pool, its flat node array, and the root drive over the
-// node graph. Pinned no-if-conversion: the refill cascade is the short-run hot
-// path and inlines the node kernels (same rationale as LeafOps.hpp).
+// node graph. Pinned no-if-conversion (NoIfConversion.hpp): the refill cascade
+// is the short-run hot path and inlines the node kernels.
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
-#endif
+PVSM_NO_IF_CONVERSION_BEGIN
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
@@ -411,6 +408,4 @@ private:
 } // namespace hwy
 HWY_AFTER_NAMESPACE();
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options   // end no-if-conversion region (see push above)
-#endif
+PVSM_NO_IF_CONVERSION_END

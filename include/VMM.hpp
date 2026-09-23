@@ -29,6 +29,7 @@
 // kernel/ — the SIMD merge machinery (in-register primitives, per-block ops, and
 // the merge loops). Included in dependency order; these headers do not #include
 // each other (unity-build style — the order below is the contract).
+#include "vmm/kernel/NoIfConversion.hpp"
 #include "vmm/kernel/RSwap.hpp"
 #include "vmm/kernel/OddWay8Branchy.hpp"
 #include "vmm/kernel/Types.hpp"

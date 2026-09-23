@@ -5,7 +5,7 @@
 // ============================================================================
 // RunSpan, the two-state exhaust flag, the Source/Sink compile-time enums, and
 // the persistent per-merger state (InputStream, Merger). No executable code,
-// so this header sits OUTSIDE the no-if-conversion pin the kernels carry.
+// so this header sits OUTSIDE the no-if-conversion pin (NoIfConversion.hpp).
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {

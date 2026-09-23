@@ -35,6 +35,31 @@
 // each other (unity-build style — the order below is the contract).
 
 // ============================================================================
+//  NoIfConversion — the GCC no-if-conversion pin, as one macro pair
+// ============================================================================
+// The merge guards are PREDICTABLE multi-term && chains (a cursor reaching an
+// input's end, a batch filling up). GCC's cost model otherwise if-converts them
+// into a branchless setne+and chain evaluated every steady iteration — measured
+// ~2% on the hot loop — so every header that holds or inlines a merge loop
+// (LeafOps, MergeCore, MergerNode, Tree, DualTree, Entry) wraps its body in
+//   PVSM_NO_IF_CONVERSION_BEGIN ... PVSM_NO_IF_CONVERSION_END
+// Types.hpp and OddWay8Branchy.hpp stay outside on purpose (no loops; the branchy
+// 8-way root routing relies on its callers' pin). Head routing that must stay
+// branchless under the pin is written as data flow (routeHeads' xor-mask) so it
+// still folds to cmov. Clang has no equivalent option: there the macros are empty
+// and the guards are left to its own cost model.
+
+#if defined(__GNUC__) && !defined(__clang__)
+#define PVSM_NO_IF_CONVERSION_BEGIN \
+    _Pragma("GCC push_options") \
+    _Pragma("GCC optimize(\"no-if-conversion\", \"no-if-conversion2\")")
+#define PVSM_NO_IF_CONVERSION_END _Pragma("GCC pop_options")
+#else
+#define PVSM_NO_IF_CONVERSION_BEGIN
+#define PVSM_NO_IF_CONVERSION_END
+#endif
+
+// ============================================================================
 //  RSwap — bitonic in-register compare-exchange primitives
 // ============================================================================
 // Exposes RSwap, RSwapAD, and BitonicMerge.
@@ -241,7 +266,7 @@ HWY_AFTER_NAMESPACE();
 // ============================================================================
 // RunSpan, the two-state exhaust flag, the Source/Sink compile-time enums, and
 // the persistent per-merger state (InputStream, Merger). No executable code,
-// so this header sits OUTSIDE the no-if-conversion pin the kernels carry.
+// so this header sits OUTSIDE the no-if-conversion pin (NoIfConversion.hpp).
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
@@ -381,17 +406,11 @@ HWY_AFTER_NAMESPACE();
 // ============================================================================
 //  LeafOps — kernel:: leaf/output SIMD primitives (+ DrainPlan)
 // ============================================================================
-// The per-block load/store/route helpers the merge kernels call.
-//
-// Pinned no-if-conversion (GCC): the merge guards are PREDICTABLE multi-term &&
-// chains that GCC's cost model otherwise if-converts into branchless setne+and
-// run every steady iteration (measured ~2%). The same pin spans MergeCore +
-// MergerNode. routeHeads is written as an xor-mask so it stays cmov anyway.
+// The per-block load/store/route helpers the merge kernels call. Pinned
+// no-if-conversion (NoIfConversion.hpp); routeHeads is written as an xor-mask so
+// it stays cmov anyway.
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
-#endif
+PVSM_NO_IF_CONVERSION_BEGIN
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
@@ -602,9 +621,7 @@ concept DrainPolicyFor = requires(F f, hn::TFromD<D>* loadFrom) {
 } // namespace hwy
 HWY_AFTER_NAMESPACE();
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options   // end no-if-conversion region (see push above)
-#endif
+PVSM_NO_IF_CONVERSION_END
 
 // ============================================================================
 //  MergeCore — kernel:: shared batch skeleton + root streamer
@@ -612,12 +629,9 @@ HWY_AFTER_NAMESPACE();
 // mergeCore (hot loop + drain tail, leaf/internal split via injected lambdas)
 // backs the two batch entry kernels: mergeRunsToBatch and mergeStreamsToBatch.
 // mergeToStream keeps the same carry/cursor state model but has its own
-// output-bounded root loop. Same no-if-conversion pin as LeafOps.hpp.
+// output-bounded root loop. Pinned no-if-conversion (NoIfConversion.hpp).
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
-#endif
+PVSM_NO_IF_CONVERSION_BEGIN
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
@@ -916,9 +930,7 @@ HWY_INLINE void mergeToStream(
 } // namespace hwy
 HWY_AFTER_NAMESPACE();
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options   // end no-if-conversion region (see push above)
-#endif
+PVSM_NO_IF_CONVERSION_END
 // tree/ — the K-way merge tree built on the kernel: the 4-way node, the
 // power-of-4 Tree, and the binary-head DualTree that composes two of them.
 
@@ -927,12 +939,9 @@ HWY_AFTER_NAMESPACE();
 // ============================================================================
 // One node of the K-way merge tree: three binary mergers + four input streams
 // packed in one struct, with the seed/init/produce/refill methods that drive a
-// 4-way merge. Same no-if-conversion pin as LeafOps.hpp.
+// 4-way merge. Pinned no-if-conversion (NoIfConversion.hpp).
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
-#endif
+PVSM_NO_IF_CONVERSION_BEGIN
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
@@ -1348,22 +1357,17 @@ struct MergerNode {
 } // namespace hwy
 HWY_AFTER_NAMESPACE();
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options   // end no-if-conversion region (see push above)
-#endif
+PVSM_NO_IF_CONVERSION_END
 
 // ============================================================================
 //  Tree — pool/buffer sizing + the Tree (power-of-4) merge tree
 // ============================================================================
 // The shared sizing/allocation prelude and the Tree class: a power-of-4
 // tree that owns its pool, its flat node array, and the root drive over the
-// node graph. Pinned no-if-conversion: the refill cascade is the short-run hot
-// path and inlines the node kernels (same rationale as LeafOps.hpp).
+// node graph. Pinned no-if-conversion (NoIfConversion.hpp): the refill cascade
+// is the short-run hot path and inlines the node kernels.
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
-#endif
+PVSM_NO_IF_CONVERSION_BEGIN
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
@@ -1763,9 +1767,7 @@ private:
 } // namespace hwy
 HWY_AFTER_NAMESPACE();
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options   // end no-if-conversion region (see push above)
-#endif
+PVSM_NO_IF_CONVERSION_END
 
 // ============================================================================
 //  DualTree — the binary-head merge tree (8/32/128-way)
@@ -1773,14 +1775,11 @@ HWY_AFTER_NAMESPACE();
 // A run count whose power-of-2 ceiling is an ODD exponent would waste a whole
 // binary level as padding in a pure power-of-4 tree. DualTree instead splits the
 // runs into two balanced power-of-4 Trees joined by one binary head; every Tree
-// invariant (masked leaves, per-WAY caps) is inherited unchanged. Same
-// no-if-conversion pin. The odd/even decision itself lives at the entry
+// invariant (masked leaves, per-WAY caps) is inherited unchanged. Pinned
+// no-if-conversion (NoIfConversion.hpp). The odd/even decision itself lives at the entry
 // (useDualTree in Entry.hpp), not here — this type only builds the shape.
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
-#endif
+PVSM_NO_IF_CONVERSION_BEGIN
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
@@ -1926,9 +1925,7 @@ private:
 } // namespace hwy
 HWY_AFTER_NAMESPACE();
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options   // end no-if-conversion region (see push above)
-#endif
+PVSM_NO_IF_CONVERSION_END
 // Entry — merge (drive-all) + the streaming pipeline (Passthrough/select/MergeStream).
 
 // ============================================================================
@@ -1936,13 +1933,10 @@ HWY_AFTER_NAMESPACE();
 // ============================================================================
 // The two ways to consume a merge: `merge` drives to completion straight into
 // the caller's buffer (cached + capped); `MergeStream` is the pull-based
-// chunked producer. Both share the same run-count dispatch. Same
-// no-if-conversion pin as LeafOps.hpp.
+// chunked producer. Both share the same run-count dispatch. Pinned
+// no-if-conversion (NoIfConversion.hpp).
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
-#endif
+PVSM_NO_IF_CONVERSION_BEGIN
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
@@ -2075,9 +2069,7 @@ private:
 } // namespace hwy
 HWY_AFTER_NAMESPACE();
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options   // end no-if-conversion region (see push above)
-#endif
+PVSM_NO_IF_CONVERSION_END
 
 // ============================================================================
 //  VMM — Vectorized Multiway Merge

@@ -6,14 +6,11 @@
 // A run count whose power-of-2 ceiling is an ODD exponent would waste a whole
 // binary level as padding in a pure power-of-4 tree. DualTree instead splits the
 // runs into two balanced power-of-4 Trees joined by one binary head; every Tree
-// invariant (masked leaves, per-WAY caps) is inherited unchanged. Same
-// no-if-conversion pin. The odd/even decision itself lives at the entry
+// invariant (masked leaves, per-WAY caps) is inherited unchanged. Pinned
+// no-if-conversion (NoIfConversion.hpp). The odd/even decision itself lives at the entry
 // (useDualTree in Entry.hpp), not here — this type only builds the shape.
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
-#endif
+PVSM_NO_IF_CONVERSION_BEGIN
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
@@ -159,6 +156,4 @@ private:
 } // namespace hwy
 HWY_AFTER_NAMESPACE();
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options   // end no-if-conversion region (see push above)
-#endif
+PVSM_NO_IF_CONVERSION_END

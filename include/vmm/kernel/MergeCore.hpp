@@ -6,12 +6,9 @@
 // mergeCore (hot loop + drain tail, leaf/internal split via injected lambdas)
 // backs the two batch entry kernels: mergeRunsToBatch and mergeStreamsToBatch.
 // mergeToStream keeps the same carry/cursor state model but has its own
-// output-bounded root loop. Same no-if-conversion pin as LeafOps.hpp.
+// output-bounded root loop. Pinned no-if-conversion (NoIfConversion.hpp).
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
-#endif
+PVSM_NO_IF_CONVERSION_BEGIN
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
@@ -310,6 +307,4 @@ HWY_INLINE void mergeToStream(
 } // namespace hwy
 HWY_AFTER_NAMESPACE();
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options   // end no-if-conversion region (see push above)
-#endif
+PVSM_NO_IF_CONVERSION_END

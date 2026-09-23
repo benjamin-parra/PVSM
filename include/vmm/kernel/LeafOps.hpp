@@ -3,17 +3,11 @@
 // ============================================================================
 //  LeafOps — kernel:: leaf/output SIMD primitives (+ DrainPlan)
 // ============================================================================
-// The per-block load/store/route helpers the merge kernels call.
-//
-// Pinned no-if-conversion (GCC): the merge guards are PREDICTABLE multi-term &&
-// chains that GCC's cost model otherwise if-converts into branchless setne+and
-// run every steady iteration (measured ~2%). The same pin spans MergeCore +
-// MergerNode. routeHeads is written as an xor-mask so it stays cmov anyway.
+// The per-block load/store/route helpers the merge kernels call. Pinned
+// no-if-conversion (NoIfConversion.hpp); routeHeads is written as an xor-mask so
+// it stays cmov anyway.
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-if-conversion", "no-if-conversion2")
-#endif
+PVSM_NO_IF_CONVERSION_BEGIN
 
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
@@ -224,6 +218,4 @@ concept DrainPolicyFor = requires(F f, hn::TFromD<D>* loadFrom) {
 } // namespace hwy
 HWY_AFTER_NAMESPACE();
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options   // end no-if-conversion region (see push above)
-#endif
+PVSM_NO_IF_CONVERSION_END
