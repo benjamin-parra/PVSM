@@ -86,11 +86,10 @@ namespace PVSM { namespace detail {
                          (i + 1) * size / BUCKETS - i * size / BUCKETS };
             });
 
-            #pragma omp parallel for schedule(static)
-            for (std::int64_t i = 0; i < static_cast<std::int64_t>(BUCKETS); ++i) {
-                auto block = blocks[static_cast<std::size_t>(i)];
+            parallelFor(Count<BUCKETS>{}, [&](std::size_t i) __attribute__((always_inline)) {
+                auto block = blocks[i];
                 baseSort(block.data(), block.size());
-            }
+            });
 
             return blocks;
         }
@@ -155,13 +154,8 @@ namespace PVSM { namespace detail {
 
             std::array<RunsForBucket<T, BUCKETS>, BUCKETS> runs{};
 
-            #pragma omp parallel for
-            for (
-                std::int64_t block_i = 0;
-                block_i < static_cast<std::int64_t>(BUCKETS);
-                ++block_i
-            ) {
-                auto block = blocks[static_cast<std::size_t>(block_i)];
+            parallelFor(Count<BUCKETS>{}, [&](std::size_t block_i) __attribute__((always_inline)) {
+                auto block = blocks[block_i];
 
                 // Blocks are sorted: bucket boundaries are upper_bound positions.
                 // The runs stay where they are — sub-spans of the original array.
@@ -172,9 +166,9 @@ namespace PVSM { namespace detail {
                 for (std::size_t i = 0; i < BUCKETS - 1; ++i)
                     bounds[i + 1] = std::upper_bound(bounds[i], bounds.back(), pivots[i]);
 
-                runs[static_cast<std::size_t>(block_i)] = makeArray<BUCKETS>(
+                runs[block_i] = makeArray<BUCKETS>(
                     [&](std::size_t i) { return std::span<T>{bounds[i], bounds[i + 1]}; });
-            }
+            });
 
             return runs;
         }

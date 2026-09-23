@@ -16,7 +16,6 @@
 #include <limits>
 #include <new>
 #include <numeric>
-#include <omp.h>
 #include <ranges>
 #include <span>
 #include <thread>
@@ -2412,6 +2411,56 @@ namespace PVSM { namespace detail {
 } }  // namespace PVSM::detail
 
 // ============================================================================
+//  Parallel — the one place PVSM talks to OpenMP
+// ============================================================================
+// Every OpenMP pragma and runtime call of the sort lives here: the parallel loop
+// the phases and the per-bucket merge run on, and the thread-count query/setup
+// init() uses. The merge (VMM) itself is single-threaded and needs none of it.
+#include <omp.h>
+
+namespace PVSM { namespace detail {
+
+    enum class Schedule {
+        Static,    // equal contiguous chunks: B equal-cost iterations (block sort,
+                   // partition), which the auto rule keeps balanced over the threads
+        Dynamic    // one iteration at a time: the per-bucket merge, whose bucket
+                   // sizes vary with the pivots
+    };
+
+    // parallelFor(n, f) — f(i) for every i in [0, n) across the OpenMP team. `n` is
+    // a std::size_t or a Count<N>; with a Count the trip count stays a compile-time
+    // constant inside the outlined loop, as a literal bound would. The callers mark
+    // f [[gnu::always_inline]]: the outlined loop calls f through a reference, and a
+    // large body (the partition's unrolled upper_bound chain) would otherwise stay an
+    // out-of-line call per iteration.
+    template <Schedule schedule = Schedule::Static, class Count, class F>
+    inline void parallelFor(Count n, F&& f) {
+        const std::int64_t count = static_cast<std::int64_t>(n);
+        if constexpr (schedule == Schedule::Static) {
+            #pragma omp parallel for schedule(static)
+            for (std::int64_t i = 0; i < count; ++i) f(static_cast<std::size_t>(i));
+        } else {
+            #pragma omp parallel for schedule(dynamic)
+            for (std::int64_t i = 0; i < count; ++i) f(static_cast<std::size_t>(i));
+        }
+    }
+
+    // OpenMP's thread count for the next parallel region (what init() detects).
+    inline std::size_t maxThreads() { return static_cast<std::size_t>(omp_get_max_threads()); }
+
+    // Set it (what init() applies from Profile::threads).
+    inline void setThreads(std::size_t threads) { omp_set_num_threads(static_cast<int>(threads)); }
+
+    // Start the thread pool now — an empty parallel region — instead of inside the
+    // first sort.
+    inline void warmUpThreads() {
+        #pragma omp parallel
+        { }
+    }
+
+} }  // namespace PVSM::detail
+
+// ============================================================================
 //  Profile — PVSM::Config, PVSM::Profile, PVSM::init and the auto bucket count
 // ============================================================================
 // init(config) resolves every input of the auto bucket count ONCE, each field from
@@ -2587,8 +2636,7 @@ namespace PVSM { namespace detail {
 
     inline Profile resolveProfile(const Config& config, const CacheTopology& hw = cacheTopology()) {
         Profile p;
-        p.threads = resolveField(config.threads, "PVSM_THREADS",
-                                 static_cast<std::size_t>(omp_get_max_threads()), 1);
+        p.threads = resolveField(config.threads, "PVSM_THREADS", maxThreads(), 1);
         p.buckets = resolveField(config.buckets, "PVSM_BUCKETS", 0, 0);
         p.buckets.value = normalizeBuckets(p.buckets.value);
         p.l3Bytes   = resolveField(config.l3Bytes, "PVSM_L3_BYTES", hw.l3Bytes, std::size_t{8} << 20);
@@ -2618,7 +2666,7 @@ namespace PVSM { namespace detail {
     // Resolve, publish and apply a Profile (caller holds the mutex).
     inline const Profile& publishProfile(ProfileState& s, const Config& config) {
         const Profile& p = s.profiles.emplace_back(resolveProfile(config));
-        omp_set_num_threads(static_cast<int>(p.threads.value));
+        setThreads(p.threads.value);
         s.current.store(&p, std::memory_order_release);
         return p;
     }
@@ -2681,8 +2729,7 @@ namespace PVSM {
         if (s.initialized && !config.force) return *s.current.load(std::memory_order_acquire);
         const Profile& p = detail::publishProfile(s, config);
         s.initialized = true;
-        #pragma omp parallel
-        { }   // empty region: creates the pool now, not inside the first sort
+        detail::warmUpThreads();
         return p;
     }
 
@@ -2835,11 +2882,10 @@ namespace PVSM { namespace detail {
                          (i + 1) * size / BUCKETS - i * size / BUCKETS };
             });
 
-            #pragma omp parallel for schedule(static)
-            for (std::int64_t i = 0; i < static_cast<std::int64_t>(BUCKETS); ++i) {
-                auto block = blocks[static_cast<std::size_t>(i)];
+            parallelFor(Count<BUCKETS>{}, [&] [[gnu::always_inline]] (std::size_t i) {
+                auto block = blocks[i];
                 baseSort(block.data(), block.size());
-            }
+            });
 
             return blocks;
         }
@@ -2904,13 +2950,8 @@ namespace PVSM { namespace detail {
 
             std::array<RunsForBucket<T, BUCKETS>, BUCKETS> runs{};
 
-            #pragma omp parallel for
-            for (
-                std::int64_t block_i = 0;
-                block_i < static_cast<std::int64_t>(BUCKETS);
-                ++block_i
-            ) {
-                auto block = blocks[static_cast<std::size_t>(block_i)];
+            parallelFor(Count<BUCKETS>{}, [&] [[gnu::always_inline]] (std::size_t block_i) {
+                auto block = blocks[block_i];
 
                 // Blocks are sorted: bucket boundaries are upper_bound positions.
                 // The runs stay where they are — sub-spans of the original array.
@@ -2921,9 +2962,9 @@ namespace PVSM { namespace detail {
                 for (std::size_t i = 0; i < BUCKETS - 1; ++i)
                     bounds[i + 1] = std::upper_bound(bounds[i], bounds.back(), pivots[i]);
 
-                runs[static_cast<std::size_t>(block_i)] = makeArray<BUCKETS>(
+                runs[block_i] = makeArray<BUCKETS>(
                     [&](std::size_t i) { return std::span<T>{bounds[i], bounds[i + 1]}; });
-            }
+            });
 
             return runs;
         }
@@ -3007,16 +3048,15 @@ namespace PVSM {
 
         // One capped cached merge per bucket, straight into its contiguous slot of
         // `out` (the masked final store never overshoots — clean seam, no repair).
-        #pragma omp parallel for schedule(dynamic)
-        for (std::int64_t b = 0; b < static_cast<std::int64_t>(B); ++b) {
+        detail::parallelFor<detail::Schedule::Dynamic>(detail::Count<B>{}, [&] [[gnu::always_inline]] (std::size_t b) {
             std::vector<ms::RunSpan<hn::ScalableTag<T>>> spans(B);
             for (std::size_t blk = 0; blk < B; ++blk) {
-                const auto run = runs[blk][static_cast<std::size_t>(b)];
+                const auto run = runs[blk][b];
                 spans[blk] = { run.data(), run.data() + run.size() };
             }
             ms::merge(d, std::move(spans),          // default flags = cached + capped
-                      out + offsets[static_cast<std::size_t>(b)]);
-        }
+                      out + offsets[b]);
+        });
     }
 
     // sort(in, out, n) — auto bucket count. Picks B from the Profile

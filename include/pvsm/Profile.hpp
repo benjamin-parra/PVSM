@@ -178,8 +178,7 @@ namespace PVSM { namespace detail {
 
     inline Profile resolveProfile(const Config& config, const CacheTopology& hw = cacheTopology()) {
         Profile p;
-        p.threads = resolveField(config.threads, "PVSM_THREADS",
-                                 static_cast<std::size_t>(omp_get_max_threads()), 1);
+        p.threads = resolveField(config.threads, "PVSM_THREADS", maxThreads(), 1);
         p.buckets = resolveField(config.buckets, "PVSM_BUCKETS", 0, 0);
         p.buckets.value = normalizeBuckets(p.buckets.value);
         p.l3Bytes   = resolveField(config.l3Bytes, "PVSM_L3_BYTES", hw.l3Bytes, std::size_t{8} << 20);
@@ -209,7 +208,7 @@ namespace PVSM { namespace detail {
     // Resolve, publish and apply a Profile (caller holds the mutex).
     inline const Profile& publishProfile(ProfileState& s, const Config& config) {
         const Profile& p = s.profiles.emplace_back(resolveProfile(config));
-        omp_set_num_threads(static_cast<int>(p.threads.value));
+        setThreads(p.threads.value);
         s.current.store(&p, std::memory_order_release);
         return p;
     }
@@ -272,8 +271,7 @@ namespace PVSM {
         if (s.initialized && !config.force) return *s.current.load(std::memory_order_acquire);
         const Profile& p = detail::publishProfile(s, config);
         s.initialized = true;
-        #pragma omp parallel
-        { }   // empty region: creates the pool now, not inside the first sort
+        detail::warmUpThreads();
         return p;
     }
 

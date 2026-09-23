@@ -15,7 +15,6 @@
 #include <limits>
 #include <new>
 #include <numeric>
-#include <omp.h>
 #include <ranges>
 #include <span>
 #include <thread>

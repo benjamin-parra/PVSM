@@ -3,6 +3,7 @@
 #include "VMM.hpp"
 
 #include "pvsm/Hardware.hpp"
+#include "pvsm/Parallel.hpp"
 #include "pvsm/Profile.hpp"
 #include "pvsm/CountingSort.hpp"
 #include "pvsm/Phases.hpp"
@@ -54,16 +55,16 @@ namespace PVSM {
 
         // One capped cached merge per bucket, straight into its contiguous slot of
         // `out` (the masked final store never overshoots — clean seam, no repair).
-        #pragma omp parallel for schedule(dynamic)
-        for (std::int64_t b = 0; b < static_cast<std::int64_t>(B); ++b) {
+        detail::parallelFor<detail::Schedule::Dynamic>(detail::Count<B>{},
+                                                       [&](std::size_t b) __attribute__((always_inline)) {
             std::vector<ms::RunSpan<hn::ScalableTag<T>>> spans(B);
             for (std::size_t blk = 0; blk < B; ++blk) {
-                const auto run = runs[blk][static_cast<std::size_t>(b)];
+                const auto run = runs[blk][b];
                 spans[blk] = { run.data(), run.data() + run.size() };
             }
             ms::merge(d, std::move(spans),          // default flags = cached + capped
-                      out + offsets[static_cast<std::size_t>(b)]);
-        }
+                      out + offsets[b]);
+        });
     }
 
     // sort(in, out, n) — auto bucket count. Picks B from the Profile
