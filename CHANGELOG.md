@@ -52,9 +52,10 @@ Changes since `09ec796` ("fix ARM-SVE").
   the auto sort uses. Without `init()`, the first auto sort resolves it lazily.
 - **No cpuinfo dependency.** The L3 size / sharers / instance count and the L1d come
   from the OS: Linux sysfs, Windows `GetLogicalProcessorInformationEx`, macOS
-  `sysctlbyname` (L2 on machines without L3). On a 6-core Zen3 desktop and a 32-core
-  Zen3 the detection and every auto `B` of a `n = 2^20..2^30 x T = 1..nproc x
-  {int32, int64}` grid match the cpuinfo-based code.
+  `sysctlbyname` (L2 on machines without L3). On the three reference machines (a
+  6-core Zen3 desktop, a 32-core Zen3, a 128-CPU Zen4 node) the detection and every
+  auto `B` of a `n = 2^20..2^30 x T = 1..nproc x {int32, int64}` grid match the
+  cpuinfo-based code.
 - **Removed:** `memChannels()` and `-DPVSM_MEM_CHANNELS`; the `internal` getters
   `l3Bytes()`, `l3TotalBytes()`, `l3Sharers()`, `l1dBytes()` (read the `Profile`).
 - **Implementation namespaces** are `PVSM::detail`, `VMM::detail` and
