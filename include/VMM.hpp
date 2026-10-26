@@ -53,9 +53,9 @@
 // passed as a `VMM::Runs<T>` (a vector of run spans); the merge is the CAPPED
 // cached path, so the output is written contiguously with EXACTLY `total` items
 // and zero overshoot, at any alignment.
-// Not stable. Floats: output is a permutation of the inputs under ==; with both
+// Not stable. Floats: output is a permutation of the inputs under ==, with both
 // -0.0 and +0.0 present, zeros may change sign. Integers, and floats with one
-// zero sign, are bit-exact. ±inf ok; NaN undefined (no total order).
+// zero sign, are bit-exact. ±inf ok, NaN undefined (no total order).
 namespace VMM {
 
     // Internal aliases (kept local; callers never name the impl types directly).
@@ -77,7 +77,7 @@ namespace VMM {
 
     // Public input type: a collection of already-sorted runs, each a half-open
     // [begin, end) span<T>. T DEDUCES from here, so VMM::merge / VMM::StreamW need no
-    // explicit template argument. Run contents must be sorted ascending (no NaN);
+    // explicit template argument. Run contents must be sorted ascending (no NaN),
     // they are read in place, never copied or mutated.
     template <class T>
     using Runs = std::vector<std::span<T>>;

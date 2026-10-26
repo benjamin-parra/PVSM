@@ -8,7 +8,7 @@
 // pair refill produced nothing, and the join carry was then seeded from the
 // EMPTY cd buffer: guard paint loaded as data and join.opposite parked one block
 // PAST cd.outEnd, where the `==` end compares never see it drain — it read the
-// pad, the next buffers and memory past the pool (wrong output; ASan
+// pad, the next buffers and memory past the pool (wrong output, ASan
 // heap-buffer-overflow in routeHeads). Only the root drove its buffers non-empty
 // first. Reached with the default sizes by i16/u16 on AVX2 (W=16) with K > 128
 // and a handful of items (PVSM::sort<256> on skewed 16-bit keys). The fix runs
@@ -18,7 +18,7 @@
 // the parent re-executes itself (/proc/self/exe --child) once per environment:
 // no override, MS_L2_ITEMS in {W/2, W, 2W, 4W, 6W}, MS_L1_ITEMS in {W, 2W} and
 // two pairs, with W = Lanes(f32) computed at run time. W/2 is ONE f64/u64 block,
-// W one f32/i32 block; a value below a type's lane count floors to one block
+// W one f32/i32 block, a value below a type's lane count floors to one block
 // (i16/u16 have 2W lanes). Every value is a block multiple for every type after
 // that floor (hence 4W/6W, not 3W: 3W is 1.5 i16 blocks), so the test does not
 // depend on F2's rounding of non-multiples. Each child, for
@@ -28,8 +28,8 @@
 // runs, the rest empty), spread (1..600 dealt), tiny (1..W per run), allW,
 // heavy (one huge run, the rest < 2W) or rand (0..3000, ~1/3 empty) — every
 // total but allW's bumped off a multiple of W — and checks against std::sort:
-//   (1) VMM::merge(runs, dest) — prefix correct AND a canary tail past `total`;
-//   (2) VMM::merge(runs) — returned vector;
+//   (1) VMM::merge(runs, dest) — prefix correct AND a canary tail past `total`,
+//   (2) VMM::merge(runs) — returned vector,
 //   (3) VMM::StreamW(runs, 3W+1) — concatenated pulls.
 // A child that fails or dies by a signal (e.g. an ASan abort) fails the test.
 // Prints "TOTAL: N pass, M fail".
@@ -212,7 +212,7 @@ static int child() {
 }
 
 // Run this binary once with --child under `environ` minus any MS_L*_ITEMS plus the
-// given overrides (empty string = unset); fold its "CHILD ...: N pass, M fail"
+// given overrides (empty string = unset), fold its "CHILD ...: N pass, M fail"
 // line into the totals.
 static void runChild(const std::string& l1, const std::string& l2) {
     const char* l1s = l1.empty() ? "-" : l1.c_str();

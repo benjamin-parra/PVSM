@@ -69,7 +69,7 @@ HWY_INLINE void storeCarryRoot(D d, hn::VFromD<D> carry, hn::TFromD<D>* out,
 }
 
 // Branchless head routing (the cmov pointer advance of Algorithm 2): point
-// `loadFrom` at the smaller current head, `opposite` at the larger; ties swap
+// `loadFrom` at the smaller current head, `opposite` at the larger, ties swap
 // (either is valid: not stable). Written as a data-flow xor-mask ON PURPOSE: the TU-wide
 // no-if-conversion pin would leave a `?:` here as a ~50/50 data branch
 // (measured: ~2.3x branch mispredicts, saturating bad-speculation on deep

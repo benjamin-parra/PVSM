@@ -112,7 +112,7 @@ inline void MergerNode<D>::seedJoinCarry(D d) {
 //   fill empty. A carry seeded from it reads guard paint.
 // - So every internal node drives both L1 buffers non-empty first (refill the
 //   empty pair, reseat drained children), then seeds.
-// - Terminates: children are primed bottom-up; leaves yield a block or exhaust.
+// - Terminates: children are primed bottom-up, leaves yield a block or exhaust.
 template <class D>
 template <Source source, Sink sink>
 inline void MergerNode<D>::init(D d) {
@@ -127,7 +127,7 @@ inline void MergerNode<D>::init(D d) {
         refillPairs<source>(d);
         while (refillEmptyJoinInputs(d)) {
             const uint8_t drained = emptyMask();
-            if (drained == 0) break;       // nothing refillable; exhaust settles below
+            if (drained == 0) break;       // nothing refillable, exhaust settles below
             reseatDrainedChildren(d, drained);
         }
     }

@@ -55,7 +55,7 @@ enum class Sink { Batch, Stream };
 //              W-blocks and the drained-checks compare == against it. For a leaf
 //              run this is the W-rounded (padded) end; for a child stream, the
 //              child's batch fill end.
-//   realEnd   — where the data ends. Leaf runs only; never read for child streams.
+//   realEnd   — where the data ends. Leaf runs only, never read for child streams.
 //               < blockEnd only for an in-place non-W-aligned leaf run: the leaf
 //               kernel completes its short final block with MAX lanes.
 //   exhausted — whether the producing CHILD finished (internal nodes only; raw

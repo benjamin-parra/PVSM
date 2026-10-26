@@ -175,7 +175,7 @@ namespace hwy { namespace HWY_NAMESPACE { namespace vmm::detail {
     }
 
     // RSwap — reference asc/asc form: reverse r2, Min/Max, two BitonicMerges.
-    // Unused; kernels use RSwapAD (below).
+    // Unused, kernels use RSwapAD (below).
     template <typename Vec>
     HWY_INLINE void RSwap(Vec& r1, Vec& r2) {
         // Step 1: inter-register stride (REG_SIZE)
@@ -315,7 +315,7 @@ enum class Sink { Batch, Stream };
 //              W-blocks and the drained-checks compare == against it. For a leaf
 //              run this is the W-rounded (padded) end; for a child stream, the
 //              child's batch fill end.
-//   realEnd   — where the data ends. Leaf runs only; never read for child streams.
+//   realEnd   — where the data ends. Leaf runs only, never read for child streams.
 //               < blockEnd only for an in-place non-W-aligned leaf run: the leaf
 //               kernel completes its short final block with MAX lanes.
 //   exhausted — whether the producing CHILD finished (internal nodes only; raw
@@ -475,7 +475,7 @@ HWY_INLINE void storeCarryRoot(D d, hn::VFromD<D> carry, hn::TFromD<D>* out,
 }
 
 // Branchless head routing (the cmov pointer advance of Algorithm 2): point
-// `loadFrom` at the smaller current head, `opposite` at the larger; ties swap
+// `loadFrom` at the smaller current head, `opposite` at the larger, ties swap
 // (either is valid: not stable). Written as a data-flow xor-mask ON PURPOSE: the TU-wide
 // no-if-conversion pin would leave a `?:` here as a ~50/50 data branch
 // (measured: ~2.3x branch mispredicts, saturating bad-speculation on deep
@@ -1235,7 +1235,7 @@ inline void MergerNode<D>::seedJoinCarry(D d) {
 //   fill empty. A carry seeded from it reads guard paint.
 // - So every internal node drives both L1 buffers non-empty first (refill the
 //   empty pair, reseat drained children), then seeds.
-// - Terminates: children are primed bottom-up; leaves yield a block or exhaust.
+// - Terminates: children are primed bottom-up, leaves yield a block or exhaust.
 template <class D>
 template <Source source, Sink sink>
 inline void MergerNode<D>::init(D d) {
@@ -1250,7 +1250,7 @@ inline void MergerNode<D>::init(D d) {
         refillPairs<source>(d);
         while (refillEmptyJoinInputs(d)) {
             const uint8_t drained = emptyMask();
-            if (drained == 0) break;       // nothing refillable; exhaust settles below
+            if (drained == 0) break;       // nothing refillable, exhaust settles below
             reseatDrainedChildren(d, drained);
         }
     }
@@ -1479,7 +1479,7 @@ inline constexpr size_t poolAlign = HWY_ALIGNMENT;
 // std::vector allocator that (a) default-initializes — scalars stay
 // UNINITIALIZED, skipping the multi-MB zero-fill per merge — and (b) returns
 // poolAlign-aligned storage. Sound: no slot is read before it is written.
-// build() paints every guard region; the output tail is read only below the
+// build() paints every guard region, the output tail is read only below the
 // root's output cursor.
 template <class U>
 struct DefaultInitAllocator {
@@ -2193,9 +2193,9 @@ PVSM_NO_IF_CONVERSION_END
 // passed as a `VMM::Runs<T>` (a vector of run spans); the merge is the CAPPED
 // cached path, so the output is written contiguously with EXACTLY `total` items
 // and zero overshoot, at any alignment.
-// Not stable. Floats: output is a permutation of the inputs under ==; with both
+// Not stable. Floats: output is a permutation of the inputs under ==, with both
 // -0.0 and +0.0 present, zeros may change sign. Integers, and floats with one
-// zero sign, are bit-exact. ±inf ok; NaN undefined (no total order).
+// zero sign, are bit-exact. ±inf ok, NaN undefined (no total order).
 namespace VMM {
 
     // Internal aliases (kept local; callers never name the impl types directly).
@@ -2217,7 +2217,7 @@ namespace VMM {
 
     // Public input type: a collection of already-sorted runs, each a half-open
     // [begin, end) span<T>. T DEDUCES from here, so VMM::merge / VMM::StreamW need no
-    // explicit template argument. Run contents must be sorted ascending (no NaN);
+    // explicit template argument. Run contents must be sorted ascending (no NaN),
     // they are read in place, never copied or mutated.
     template <class T>
     using Runs = std::vector<std::span<T>>;

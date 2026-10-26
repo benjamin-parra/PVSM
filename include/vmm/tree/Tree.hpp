@@ -26,7 +26,7 @@ inline constexpr size_t poolAlign = HWY_ALIGNMENT;
 // std::vector allocator that (a) default-initializes — scalars stay
 // UNINITIALIZED, skipping the multi-MB zero-fill per merge — and (b) returns
 // poolAlign-aligned storage. Sound: no slot is read before it is written.
-// build() paints every guard region; the output tail is read only below the
+// build() paints every guard region, the output tail is read only below the
 // root's output cursor.
 template <class U>
 struct DefaultInitAllocator {

@@ -30,7 +30,7 @@
 //     overshoots).
 //   * Keys: u8/i8 .. u64/i64, f32/f64. Floats may hold ±inf; NaN is NOT supported
 //     (no total order: NaN in `in` is undefined). Not stable. Floats: `out` is a
-//     permutation of `in` under ==; with both -0.0 and +0.0 present, zeros may
+//     permutation of `in` under ==, with both -0.0 and +0.0 present, zeros may
 //     change sign. Integers, and floats with one zero sign, are bit-exact.
 //   * STACK: sort<B> keeps its B x B tables (the runs table, the pivot candidates)
 //     on the CALLING thread's stack: ~2.1 MB for sort<256, int64_t>, ~8.4 MB for

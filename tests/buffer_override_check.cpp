@@ -17,10 +17,10 @@
 // builds sorted runs whose sizes mix 0, 1, W-1, W, W+1 and random ~[0,3000) (total
 // never a multiple of W) and checks against std::sort:
 //   (1) VMM::merge(runs, dest) — prefix correct AND a canary tail past `total`
-//       intact (the capped path writes exactly `total`);
-//   (2) VMM::merge(runs) — returned vector;
+//       intact (the capped path writes exactly `total`),
+//   (2) VMM::merge(runs) — returned vector,
 //   (3) VMM::StreamW(runs, 3W+1) — concatenated pulls.
-// The parent aggregates the children's counts; a child that fails or dies by a
+// The parent aggregates the children's counts, a child that fails or dies by a
 // signal (e.g. an ASan abort) fails the test. Prints "TOTAL: N pass, M fail".
 //
 // Build:  g++ -O3 -march=native -fpermissive -w -std=c++23 -I include \
@@ -78,8 +78,8 @@ static T randomValue(std::mt19937_64& rng) {
     else return static_cast<T>(v);
 }
 
-// Run sizes for one case. shape 0: only the W edges; 1: small random; 2: edges and
-// random ~[0,3000) mixed; 3: random ~[0,3000). The total is never a multiple of W.
+// Run sizes for one case. shape 0: only the W edges, 1: small random, 2: edges and
+// random ~[0,3000) mixed, 3: random ~[0,3000). The total is never a multiple of W.
 static std::vector<std::size_t> runSizes(std::size_t K, std::size_t W, int shape,
                                          std::mt19937_64& rng) {
     const std::size_t edges[] = {0, 1, W - 1, W, W + 1};
@@ -189,7 +189,7 @@ static int child() {
 }
 
 // Run this binary once with --child under `environ` minus any MS_L*_ITEMS plus the
-// given overrides; fold its "CHILD ...: N pass, M fail" line into the totals.
+// given overrides, fold its "CHILD ...: N pass, M fail" line into the totals.
 static void runChild(const char* l1, const char* l2) {
     std::vector<std::string> envs;
     for (char** e = environ; *e; ++e)
