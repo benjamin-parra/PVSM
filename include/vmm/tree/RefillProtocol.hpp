@@ -96,8 +96,7 @@ HWY_INLINE void MergerNode<D>::refillPairs(D d) {
     cdPair().template refill<source, mask>(d);
 }
 
-// Seed the join merger's carry from its cd-side L1 input, which MUST be
-// non-empty: init drives an internal node's buffers non-empty first.
+// Seed the join carry from the cd-side L1 input (non-empty: see init).
 template <class D>
 inline void MergerNode<D>::seedJoinCarry(D d) {
     join.carry = kernel::loadCarry(d, join.opposite);
@@ -106,20 +105,14 @@ inline void MergerNode<D>::seedJoinCarry(D d) {
 
 // One init for the (source, sink) grid — what a fixed-K tree writes as
 // separate per-role init functions. Seed the pair carries, run the first
-// pair fills, then seed the join carry. The rule, at EVERY level: no carry
-// is ever seeded from an empty buffer. Leaf pairs merge terminal runs, so
-// their first fill always holds a block. Internal pairs read refillable
-// children: the pair seed can consume a child's whole first batch (a
-// one-block batch — a partial one, or MS_L2_ITEMS = W) and leave the pair
-// pinned on it, so the one-shot fill comes up EMPTY and not exhausted; a
-// join carry seeded from it would load guard paint and park join.opposite
-// one block PAST cd.outEnd, where the `==` end compares never see it drain.
-// So every internal node — the root and each non-root internal node alike —
-// first drives both L1 buffers non-empty via the steady cascade (refill the
-// empty pair, then refill/reseat the children it drained), then seeds.
-// Terminating: primeBottomUp inits bottom-up, so the children are already
-// primed and linked through `children`, and the leaf level always yields a
-// block or exhausts (an exhausted pair's flush always writes one).
+// pair fills, then seed the join carry.
+// - Never seed a carry from an empty buffer.
+// - Leaf pairs: first fill always holds a block.
+// - Internal pairs: the seed can eat a child's one-block batch, leaving the
+//   fill empty. A carry seeded from it reads guard paint.
+// - So every internal node drives both L1 buffers non-empty first (refill the
+//   empty pair, reseat drained children), then seeds.
+// - Terminates: children are primed bottom-up; leaves yield a block or exhaust.
 template <class D>
 template <Source source, Sink sink>
 inline void MergerNode<D>::init(D d) {
@@ -323,9 +316,7 @@ inline void MergerNode<D>::stepAsRoot(D d) {
     reseatDrainedChildren(d, produceStream<Source::Internal, cap>(d));
 }
 
-// driveInitAsRoot — root init (WAY>=16): the internal init writing the final
-// stream. The drive-non-empty-then-seed loop is init's, shared with every
-// non-root internal node.
+// driveInitAsRoot — root init (WAY>=16). The drive-then-seed loop lives in init.
 template <class D>
 inline void MergerNode<D>::driveInitAsRoot(D d) {
     init<Source::Internal, Sink::Stream>(d);

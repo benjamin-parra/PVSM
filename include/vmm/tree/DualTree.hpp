@@ -46,15 +46,11 @@ public:
         side[0].recycle(d);
         side[1].recycle(d);
 
-        // The head is seeded UNROUTED: loadFrom = left's first block A0, the
-        // carry = right's first block B0. The first step is right whatever the
-        // heads compare: every other item is >= all of A0 or >= all of B0, so
-        // RSwapAD(A0, B0) emits exactly the W global smallest. mergeToStream
-        // routes right after that first load (load, advance, route); from then
-        // on the carry holds only items <= their own side's next head, the
-        // state every routed load relies on. `opposite` may land on the right
-        // half's frontier (a one-block batch): that slot is the MIN guard
-        // recycle() wrote, inside the half's 2W output slack.
+        // Seeded UNROUTED: loadFrom = left's first block, carry = right's.
+        // - The first step is right for any head compare.
+        // - mergeToStream routes after that first load.
+        // - `opposite` may land on the right half's frontier (one-block batch):
+        //   that slot is the MIN guard from recycle(), inside the 2W slack.
         head.m.loadFrom = side[0].tree.output();
         head.m.opposite = side[1].tree.output();
         head.m.carry = kernel::loadCarry(d, head.m.opposite);
@@ -149,23 +145,20 @@ private:
                                 : nullptr;
                 if (!pinned) break;   // both halves exhausted and drained by the kernel tail
                 pinned->recycle(d);
-                // Seam 5 of the routed-cursor invariant (Types.hpp, Merger): the
-                // fresh batch's head must be compared with the other half's
-                // cursor before the next load. That cursor is mid-batch (real
-                // data) or ON the other half's frontier, whose MIN guard wins the
-                // compare and pins loadFrom there: exhausted -> the next kernel
-                // call drains this batch against the carry; live -> that call
-                // is empty and this loop recycles the other half. A frontier
-                // stays below total + W, so the guard read is in bounds.
+                // Seam 5 (Types.hpp, Merger): compare the fresh batch's head
+                // with the other half's cursor before the next load.
+                // - Cursor on the frontier: the MIN guard wins and pins loadFrom.
+                // - Exhausted: next call drains this batch against the carry.
+                // - Live: next call is empty, this loop recycles the other half.
+                // - Frontier < total + W: the guard read is in bounds.
                 m.loadFrom = pinned->tree.output();
                 kernel::routeHeads(m.loadFrom, m.opposite);
             }
         }
     };
     BinaryHead head;
-    // When no external dest. Left unpainted (DefaultInitAllocator): pull() first
-    // drives the head to outputEnd(), then copies only [produced, total); the
-    // 2W slack past total only absorbs the head's straddling store.
+    // No external dest. Unpainted (DefaultInitAllocator): pull() copies only
+    // [produced, total). The 2W slack only absorbs the head's straddling store.
     std::vector<T, DefaultInitAllocator<T>> outputOwned;
     T*           outBuffer = nullptr;                // == externalOut or outputOwned.data()
 };

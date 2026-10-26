@@ -25,12 +25,9 @@ inline constexpr size_t poolAlign = HWY_ALIGNMENT;
 
 // std::vector allocator that (a) default-initializes — scalars stay
 // UNINITIALIZED, skipping the multi-MB zero-fill per merge — and (b) returns
-// poolAlign-aligned storage. Sound because no slot is READ before it is WRITTEN
-// (not because the whole pool is written up front): build() paints every guard
-// region (the root's pair buffers and their pads MIN; every deeper buffer and
-// pad and the sentinel block MAX), and an output region (the pool tail,
-// DualTree::outputOwned) is read only below the producer's output cursor, i.e.
-// only where the root has already stored.
+// poolAlign-aligned storage. Sound: no slot is read before it is written.
+// build() paints every guard region; the output tail is read only below the
+// root's output cursor.
 template <class U>
 struct DefaultInitAllocator {
     using value_type = U;
@@ -70,10 +67,8 @@ inline size_t roundUpToLanes(size_t items, size_t W) {
 // Fixed, tuned intermediate buffer sizes; a runtime cache-/problem-aware rule
 // did NOT beat them. The env overrides exist solely so mergeSizeSweep can re-map
 // the response surface on a new machine; read exactly once into this snapshot.
-// An override is rounded UP to a multiple of W (at least W) by the helpers
-// below: the kernels advance their cursors in whole W-blocks and stop on `!=`,
-// so a window that is not a multiple of W would run past its end. build()
-// rounds the sizes it derives from them (the l2BufN / 8 fill-cap floor) too.
+// Overrides round UP to a multiple of W (min W): cursors move in whole blocks
+// and stop on `!=`. build() rounds derived sizes (l2BufN / 8) too.
 struct BufferOverrides {
     size_t l1;   // items, 0 = use the tuned default
     size_t l2;
@@ -90,8 +85,7 @@ inline const BufferOverrides& bufferOverrides() {
 }
 
 // L1 buffer (odd intermediate levels + the join inputs). Must stay hot in L1;
-// growing it only hurts (measured). Do NOT scale this up. An MS_L1_ITEMS
-// override is rounded up to a multiple of W.
+// growing it only hurts (measured). Do NOT scale this up.
 template <class D>
 size_t computeL1BufferItems(D d) {
     const size_t W = hn::Lanes(d);
@@ -103,9 +97,7 @@ size_t computeL1BufferItems(D d) {
 // (256 vectors), NOT a run/bucket count — do not conflate it with WAY. Tuned to
 // 4096: fewer refills = fewer DRAM passes; saturates ~4096-8192. The tree has NO
 // hard run-count cap (WAY = next pow-4 >= runs, all buffers dynamic) — beyond
-// the measured range (~256 runs) it is untuned, not limited. An MS_L2_ITEMS
-// override is rounded up to a multiple of W (and so is the l2BufN / 8 term
-// build() derives from it).
+// the measured range (~256 runs) it is untuned, not limited.
 template <class D>
 size_t computeL2BufferItems(D d) {
     const size_t W = hn::Lanes(d);
@@ -298,15 +290,12 @@ private:
         T* const sentinelBlock = poolBase + sentinelOfs;
 
         // ---- Guards: ROLE-based ----------------------------------------------
-        // MIN in the root's two pair buffers — the root (load-at-top) routes
-        // right after advancing, so a head on a buffer's frontier reads that slot
-        // as a scalar: the pad or unwritten paint (MIN WINS the compare and pins
-        // the head for a refill) or an earlier fill's item (a lower bound on the
-        // pair's next item, so the route stays correct). Never loaded as data.
-        // MAX in every deeper buffer: likewise only a routing read at a drained
-        // end, not load-bearing (the batch kernel re-derives the drained side
-        // from its cursors). Only the sentinel block is loaded as data (empty
-        // and padding leaf slots): its MAX bubbles to the discarded tail.
+        // MIN in the root's two pair buffers: the root routes after advancing,
+        // so a head on a frontier reads the slot as a scalar. MIN wins the
+        // compare and pins the head for a refill. Never loaded as data.
+        // MAX in deeper buffers: routing read only, not load-bearing.
+        // Only the sentinel block is loaded as data (empty and padding leaf
+        // slots): its MAX bubbles to the discarded tail.
         const T MIN = hwy::NegativeInfOrLowestValue<T>();
         const T MAX = hwy::PositiveInfOrHighestValue<T>();
         std::fill(poolBase, poolBase + pairRegion, MIN);
@@ -314,9 +303,7 @@ private:
 
         // ---- Output: the caller's buffer or the pool tail ---------------------
         outBuffer = hasExternal ? externalOut : poolBase + outputOfs;
-        // Guard the overshoot slack (defensive: the slack only absorbs the root's
-        // straddling store; nothing reads a slack slot that store did not write)
-        // — SKIPPED when capping (the dest tail is
+        // Guard the overshoot slack (defensive) — SKIPPED when capping (the dest tail is
         // the next contiguous bucket; the capped root never overshoots it).
         if (!capTail)
             std::fill(outBuffer + total, outBuffer + total + outSlack, MAX);

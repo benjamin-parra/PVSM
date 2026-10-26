@@ -55,12 +55,9 @@ enum class Sink { Batch, Stream };
 //              W-blocks and the drained-checks compare == against it. For a leaf
 //              run this is the W-rounded (padded) end; for a child stream, the
 //              child's batch fill end.
-//   realEnd   — where the actual data ends; meaningful for leaf runs only.
-//               realEnd < blockEnd only for an in-place non-W-aligned leaf run,
-//               whose short final block the leaf kernel completes with MAX lanes.
-//               A child stream's realEnd stays at its buffer capacity (set by
-//               initialize; attachChild republishes only blockEnd/exhausted) and
-//               is never read.
+//   realEnd   — where the data ends. Leaf runs only; never read for child streams.
+//               < blockEnd only for an in-place non-W-aligned leaf run: the leaf
+//               kernel completes its short final block with MAX lanes.
 //   exhausted — whether the producing CHILD finished (internal nodes only; raw
 //               runs have no producer).
 template <class D>
@@ -79,15 +76,12 @@ struct InputStream {
 // THE ROUTED-CURSOR INVARIANT (the one contract every seam upholds): whenever
 // a steady loop can resume, loadFrom already points at the SMALLER head, so
 // the resumed activation loads first and routes later. Enforced at exactly
-// five seams: seedPairCarries (guarded — a sub-W run may sit on its end), the
-// steady loop's own bottom route, reseatPairHead, refillInputs' trailing
-// route, and the dual tree's binary head, which rewinds loadFrom onto a
-// recycled half's fresh batch and re-routes (DualTree.hpp, BinaryHead::runTo).
-// A cursor sitting AT an input's end is exempt — the drain/refill machinery
-// owns it until a seam re-routes it. So is a merger's FIRST load while the
-// carry still holds only opposite's first block: every other item is >= all
-// of that block or >= all of the loaded block, so either head emits the W
-// global smallest (the dual-tree head relies on this and seeds unrouted).
+// five seams: seedPairCarries (guarded: a sub-W run may sit on its end), the
+// steady loop's bottom route, reseatPairHead, refillInputs' trailing route,
+// the dual tree's binary head (DualTree.hpp, BinaryHead::runTo).
+// Exempt: a cursor AT an input's end (drain/refill owns it until a seam
+// re-routes it). A merger's FIRST load too: either head emits the W global
+// smallest, so the dual-tree head seeds unrouted.
 //
 //   loadFrom/opposite — input cursors under the routed-cursor invariant
 //   carry             — pending carry (DESCENDING under RSwapAD): the W
@@ -104,11 +98,9 @@ struct InputStream {
 //                       with its own run's end only (N1). Lives in the tail
 //                       padding after `exhausted`: sizeof(Merger) is unchanged.
 // SVE/RVV vectors are sizeless: the ACLE forbids them as class members.
-// That holds on EVERY SVE target, scalable (SVE, SVE2) and fixed-width
-// (SVE_256, SVE2_128), and on RVV: the carry is held as a lane array there.
-// HWY_HAVE_SCALABLE alone is not enough: SVE_256/SVE2_128 define it to 0
-// (Lanes() is a compile-time constant) yet the vector type is still sizeless.
-// Everywhere else the alias is the plain vector (identical codegen).
+// Every SVE target and RVV: the carry is a lane array. HWY_HAVE_SCALABLE is 0
+// on SVE_256/SVE2_128, whose vectors are still sizeless.
+// Elsewhere the alias is the plain vector (identical codegen).
 template <class D>
 struct CarryStore {
     using T = hn::TFromD<D>;

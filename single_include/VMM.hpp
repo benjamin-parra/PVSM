@@ -174,9 +174,8 @@ namespace hwy { namespace HWY_NAMESPACE { namespace vmm::detail {
         }
     }
 
-    // RSwap — the reference ascending/ascending form: reverse r2, Min/Max, then two
-    // ascending BitonicMerges. No kernel instantiates it; the merge kernels use
-    // RSwapAD (below), which keeps the carry descending and skips the Reverse.
+    // RSwap — reference asc/asc form: reverse r2, Min/Max, two BitonicMerges.
+    // Unused; kernels use RSwapAD (below).
     template <typename Vec>
     HWY_INLINE void RSwap(Vec& r1, Vec& r2) {
         // Step 1: inter-register stride (REG_SIZE)
@@ -239,8 +238,7 @@ namespace kernel {
 namespace way8 {
 
 // Branchy head routing — semantics identical to kernel::routeHeads (loadFrom ->
-// smaller head, ties swap: loadFrom yields on `*opposite <= *loadFrom`; either
-// choice is valid — the merge is not stable), but a real `if` so it stays a
+// smaller head, ties swap: either is valid), but a real `if` so it stays a
 // DATA BRANCH.
 // It keeps that shape because its callers sit inside the no-if-conversion pin;
 // this leaf header needs (and wants) no pin of its own.
@@ -317,12 +315,9 @@ enum class Sink { Batch, Stream };
 //              W-blocks and the drained-checks compare == against it. For a leaf
 //              run this is the W-rounded (padded) end; for a child stream, the
 //              child's batch fill end.
-//   realEnd   — where the actual data ends; meaningful for leaf runs only.
-//               realEnd < blockEnd only for an in-place non-W-aligned leaf run,
-//               whose short final block the leaf kernel completes with MAX lanes.
-//               A child stream's realEnd stays at its buffer capacity (set by
-//               initialize; attachChild republishes only blockEnd/exhausted) and
-//               is never read.
+//   realEnd   — where the data ends. Leaf runs only; never read for child streams.
+//               < blockEnd only for an in-place non-W-aligned leaf run: the leaf
+//               kernel completes its short final block with MAX lanes.
 //   exhausted — whether the producing CHILD finished (internal nodes only; raw
 //               runs have no producer).
 template <class D>
@@ -341,15 +336,12 @@ struct InputStream {
 // THE ROUTED-CURSOR INVARIANT (the one contract every seam upholds): whenever
 // a steady loop can resume, loadFrom already points at the SMALLER head, so
 // the resumed activation loads first and routes later. Enforced at exactly
-// five seams: seedPairCarries (guarded — a sub-W run may sit on its end), the
-// steady loop's own bottom route, reseatPairHead, refillInputs' trailing
-// route, and the dual tree's binary head, which rewinds loadFrom onto a
-// recycled half's fresh batch and re-routes (DualTree.hpp, BinaryHead::runTo).
-// A cursor sitting AT an input's end is exempt — the drain/refill machinery
-// owns it until a seam re-routes it. So is a merger's FIRST load while the
-// carry still holds only opposite's first block: every other item is >= all
-// of that block or >= all of the loaded block, so either head emits the W
-// global smallest (the dual-tree head relies on this and seeds unrouted).
+// five seams: seedPairCarries (guarded: a sub-W run may sit on its end), the
+// steady loop's bottom route, reseatPairHead, refillInputs' trailing route,
+// the dual tree's binary head (DualTree.hpp, BinaryHead::runTo).
+// Exempt: a cursor AT an input's end (drain/refill owns it until a seam
+// re-routes it). A merger's FIRST load too: either head emits the W global
+// smallest, so the dual-tree head seeds unrouted.
 //
 //   loadFrom/opposite — input cursors under the routed-cursor invariant
 //   carry             — pending carry (DESCENDING under RSwapAD): the W
@@ -366,11 +358,9 @@ struct InputStream {
 //                       with its own run's end only (N1). Lives in the tail
 //                       padding after `exhausted`: sizeof(Merger) is unchanged.
 // SVE/RVV vectors are sizeless: the ACLE forbids them as class members.
-// That holds on EVERY SVE target, scalable (SVE, SVE2) and fixed-width
-// (SVE_256, SVE2_128), and on RVV: the carry is held as a lane array there.
-// HWY_HAVE_SCALABLE alone is not enough: SVE_256/SVE2_128 define it to 0
-// (Lanes() is a compile-time constant) yet the vector type is still sizeless.
-// Everywhere else the alias is the plain vector (identical codegen).
+// Every SVE target and RVV: the carry is a lane array. HWY_HAVE_SCALABLE is 0
+// on SVE_256/SVE2_128, whose vectors are still sizeless.
+// Elsewhere the alias is the plain vector (identical codegen).
 template <class D>
 struct CarryStore {
     using T = hn::TFromD<D>;
@@ -486,8 +476,7 @@ HWY_INLINE void storeCarryRoot(D d, hn::VFromD<D> carry, hn::TFromD<D>* out,
 
 // Branchless head routing (the cmov pointer advance of Algorithm 2): point
 // `loadFrom` at the smaller current head, `opposite` at the larger; ties swap
-// (loadFrom yields on `*opposite <= *loadFrom`; either choice is valid — the
-// merge is not stable). Written as a data-flow xor-mask ON PURPOSE: the TU-wide
+// (either is valid: not stable). Written as a data-flow xor-mask ON PURPOSE: the TU-wide
 // no-if-conversion pin would leave a `?:` here as a ~50/50 data branch
 // (measured: ~2.3x branch mispredicts, saturating bad-speculation on deep
 // trees); pure dataflow folds to cmov regardless of the pin.
@@ -783,15 +772,12 @@ HWY_INLINE hn::TFromD<D>* mergeCore(
     return out;
 }
 
-// Leaf pair merge: two raw runs -> the pair's L1 buffer, rewritten from its
-// FIXED start m.out (the join consumed the previous batch) up to m.outEnd,
-// which stays at capacity until the final carry flush pulls it in to the real
-// fill end and sets m.exhausted. Early-out once exhausted (registers
-// untouched): re-entering would flush the carry a second time. m.out ==
-// m.outEnd means an EMPTY window, not a full buffer; since the flush leaves
-// outEnd >= m.out + W and the buffer is >= W items (Tree::build), it never
-// holds on entry — kept only because dropping it perturbs codegen
-// (asm_gate: CHANGED); mergeCore's own room guards make it a no-op anyway.
+// Leaf pair merge: two raw runs -> the pair's L1 buffer.
+// - Rewrites from the fixed start m.out up to m.outEnd (capacity until the
+//   final carry flush pulls it to the real end and sets m.exhausted).
+// - Early-out once exhausted: re-entering would flush the carry twice.
+// - m.out == m.outEnd is an EMPTY window. Never true on entry (outEnd >=
+//   m.out + W). Kept only because dropping it changes codegen (asm_gate).
 template <bool mask = false, class D>
 HWY_INLINE void mergeRunsToBatch(D d, Merger<D>& m,
                                     const InputStream<D>& a,
@@ -1233,8 +1219,7 @@ HWY_INLINE void MergerNode<D>::refillPairs(D d) {
     cdPair().template refill<source, mask>(d);
 }
 
-// Seed the join merger's carry from its cd-side L1 input, which MUST be
-// non-empty: init drives an internal node's buffers non-empty first.
+// Seed the join carry from the cd-side L1 input (non-empty: see init).
 template <class D>
 inline void MergerNode<D>::seedJoinCarry(D d) {
     join.carry = kernel::loadCarry(d, join.opposite);
@@ -1243,20 +1228,14 @@ inline void MergerNode<D>::seedJoinCarry(D d) {
 
 // One init for the (source, sink) grid — what a fixed-K tree writes as
 // separate per-role init functions. Seed the pair carries, run the first
-// pair fills, then seed the join carry. The rule, at EVERY level: no carry
-// is ever seeded from an empty buffer. Leaf pairs merge terminal runs, so
-// their first fill always holds a block. Internal pairs read refillable
-// children: the pair seed can consume a child's whole first batch (a
-// one-block batch — a partial one, or MS_L2_ITEMS = W) and leave the pair
-// pinned on it, so the one-shot fill comes up EMPTY and not exhausted; a
-// join carry seeded from it would load guard paint and park join.opposite
-// one block PAST cd.outEnd, where the `==` end compares never see it drain.
-// So every internal node — the root and each non-root internal node alike —
-// first drives both L1 buffers non-empty via the steady cascade (refill the
-// empty pair, then refill/reseat the children it drained), then seeds.
-// Terminating: primeBottomUp inits bottom-up, so the children are already
-// primed and linked through `children`, and the leaf level always yields a
-// block or exhausts (an exhausted pair's flush always writes one).
+// pair fills, then seed the join carry.
+// - Never seed a carry from an empty buffer.
+// - Leaf pairs: first fill always holds a block.
+// - Internal pairs: the seed can eat a child's one-block batch, leaving the
+//   fill empty. A carry seeded from it reads guard paint.
+// - So every internal node drives both L1 buffers non-empty first (refill the
+//   empty pair, reseat drained children), then seeds.
+// - Terminates: children are primed bottom-up; leaves yield a block or exhaust.
 template <class D>
 template <Source source, Sink sink>
 inline void MergerNode<D>::init(D d) {
@@ -1460,9 +1439,7 @@ inline void MergerNode<D>::stepAsRoot(D d) {
     reseatDrainedChildren(d, produceStream<Source::Internal, cap>(d));
 }
 
-// driveInitAsRoot — root init (WAY>=16): the internal init writing the final
-// stream. The drive-non-empty-then-seed loop is init's, shared with every
-// non-root internal node.
+// driveInitAsRoot — root init (WAY>=16). The drive-then-seed loop lives in init.
 template <class D>
 inline void MergerNode<D>::driveInitAsRoot(D d) {
     init<Source::Internal, Sink::Stream>(d);
@@ -1501,12 +1478,9 @@ inline constexpr size_t poolAlign = HWY_ALIGNMENT;
 
 // std::vector allocator that (a) default-initializes — scalars stay
 // UNINITIALIZED, skipping the multi-MB zero-fill per merge — and (b) returns
-// poolAlign-aligned storage. Sound because no slot is READ before it is WRITTEN
-// (not because the whole pool is written up front): build() paints every guard
-// region (the root's pair buffers and their pads MIN; every deeper buffer and
-// pad and the sentinel block MAX), and an output region (the pool tail,
-// DualTree::outputOwned) is read only below the producer's output cursor, i.e.
-// only where the root has already stored.
+// poolAlign-aligned storage. Sound: no slot is read before it is written.
+// build() paints every guard region; the output tail is read only below the
+// root's output cursor.
 template <class U>
 struct DefaultInitAllocator {
     using value_type = U;
@@ -1546,10 +1520,8 @@ inline size_t roundUpToLanes(size_t items, size_t W) {
 // Fixed, tuned intermediate buffer sizes; a runtime cache-/problem-aware rule
 // did NOT beat them. The env overrides exist solely so mergeSizeSweep can re-map
 // the response surface on a new machine; read exactly once into this snapshot.
-// An override is rounded UP to a multiple of W (at least W) by the helpers
-// below: the kernels advance their cursors in whole W-blocks and stop on `!=`,
-// so a window that is not a multiple of W would run past its end. build()
-// rounds the sizes it derives from them (the l2BufN / 8 fill-cap floor) too.
+// Overrides round UP to a multiple of W (min W): cursors move in whole blocks
+// and stop on `!=`. build() rounds derived sizes (l2BufN / 8) too.
 struct BufferOverrides {
     size_t l1;   // items, 0 = use the tuned default
     size_t l2;
@@ -1566,8 +1538,7 @@ inline const BufferOverrides& bufferOverrides() {
 }
 
 // L1 buffer (odd intermediate levels + the join inputs). Must stay hot in L1;
-// growing it only hurts (measured). Do NOT scale this up. An MS_L1_ITEMS
-// override is rounded up to a multiple of W.
+// growing it only hurts (measured). Do NOT scale this up.
 template <class D>
 size_t computeL1BufferItems(D d) {
     const size_t W = hn::Lanes(d);
@@ -1579,9 +1550,7 @@ size_t computeL1BufferItems(D d) {
 // (256 vectors), NOT a run/bucket count — do not conflate it with WAY. Tuned to
 // 4096: fewer refills = fewer DRAM passes; saturates ~4096-8192. The tree has NO
 // hard run-count cap (WAY = next pow-4 >= runs, all buffers dynamic) — beyond
-// the measured range (~256 runs) it is untuned, not limited. An MS_L2_ITEMS
-// override is rounded up to a multiple of W (and so is the l2BufN / 8 term
-// build() derives from it).
+// the measured range (~256 runs) it is untuned, not limited.
 template <class D>
 size_t computeL2BufferItems(D d) {
     const size_t W = hn::Lanes(d);
@@ -1774,15 +1743,12 @@ private:
         T* const sentinelBlock = poolBase + sentinelOfs;
 
         // ---- Guards: ROLE-based ----------------------------------------------
-        // MIN in the root's two pair buffers — the root (load-at-top) routes
-        // right after advancing, so a head on a buffer's frontier reads that slot
-        // as a scalar: the pad or unwritten paint (MIN WINS the compare and pins
-        // the head for a refill) or an earlier fill's item (a lower bound on the
-        // pair's next item, so the route stays correct). Never loaded as data.
-        // MAX in every deeper buffer: likewise only a routing read at a drained
-        // end, not load-bearing (the batch kernel re-derives the drained side
-        // from its cursors). Only the sentinel block is loaded as data (empty
-        // and padding leaf slots): its MAX bubbles to the discarded tail.
+        // MIN in the root's two pair buffers: the root routes after advancing,
+        // so a head on a frontier reads the slot as a scalar. MIN wins the
+        // compare and pins the head for a refill. Never loaded as data.
+        // MAX in deeper buffers: routing read only, not load-bearing.
+        // Only the sentinel block is loaded as data (empty and padding leaf
+        // slots): its MAX bubbles to the discarded tail.
         const T MIN = hwy::NegativeInfOrLowestValue<T>();
         const T MAX = hwy::PositiveInfOrHighestValue<T>();
         std::fill(poolBase, poolBase + pairRegion, MIN);
@@ -1790,9 +1756,7 @@ private:
 
         // ---- Output: the caller's buffer or the pool tail ---------------------
         outBuffer = hasExternal ? externalOut : poolBase + outputOfs;
-        // Guard the overshoot slack (defensive: the slack only absorbs the root's
-        // straddling store; nothing reads a slack slot that store did not write)
-        // — SKIPPED when capping (the dest tail is
+        // Guard the overshoot slack (defensive) — SKIPPED when capping (the dest tail is
         // the next contiguous bucket; the capped root never overshoots it).
         if (!capTail)
             std::fill(outBuffer + total, outBuffer + total + outSlack, MAX);
@@ -1953,15 +1917,11 @@ public:
         side[0].recycle(d);
         side[1].recycle(d);
 
-        // The head is seeded UNROUTED: loadFrom = left's first block A0, the
-        // carry = right's first block B0. The first step is right whatever the
-        // heads compare: every other item is >= all of A0 or >= all of B0, so
-        // RSwapAD(A0, B0) emits exactly the W global smallest. mergeToStream
-        // routes right after that first load (load, advance, route); from then
-        // on the carry holds only items <= their own side's next head, the
-        // state every routed load relies on. `opposite` may land on the right
-        // half's frontier (a one-block batch): that slot is the MIN guard
-        // recycle() wrote, inside the half's 2W output slack.
+        // Seeded UNROUTED: loadFrom = left's first block, carry = right's.
+        // - The first step is right for any head compare.
+        // - mergeToStream routes after that first load.
+        // - `opposite` may land on the right half's frontier (one-block batch):
+        //   that slot is the MIN guard from recycle(), inside the 2W slack.
         head.m.loadFrom = side[0].tree.output();
         head.m.opposite = side[1].tree.output();
         head.m.carry = kernel::loadCarry(d, head.m.opposite);
@@ -2056,23 +2016,20 @@ private:
                                 : nullptr;
                 if (!pinned) break;   // both halves exhausted and drained by the kernel tail
                 pinned->recycle(d);
-                // Seam 5 of the routed-cursor invariant (Types.hpp, Merger): the
-                // fresh batch's head must be compared with the other half's
-                // cursor before the next load. That cursor is mid-batch (real
-                // data) or ON the other half's frontier, whose MIN guard wins the
-                // compare and pins loadFrom there: exhausted -> the next kernel
-                // call drains this batch against the carry; live -> that call
-                // is empty and this loop recycles the other half. A frontier
-                // stays below total + W, so the guard read is in bounds.
+                // Seam 5 (Types.hpp, Merger): compare the fresh batch's head
+                // with the other half's cursor before the next load.
+                // - Cursor on the frontier: the MIN guard wins and pins loadFrom.
+                // - Exhausted: next call drains this batch against the carry.
+                // - Live: next call is empty, this loop recycles the other half.
+                // - Frontier < total + W: the guard read is in bounds.
                 m.loadFrom = pinned->tree.output();
                 kernel::routeHeads(m.loadFrom, m.opposite);
             }
         }
     };
     BinaryHead head;
-    // When no external dest. Left unpainted (DefaultInitAllocator): pull() first
-    // drives the head to outputEnd(), then copies only [produced, total); the
-    // 2W slack past total only absorbs the head's straddling store.
+    // No external dest. Unpainted (DefaultInitAllocator): pull() copies only
+    // [produced, total). The 2W slack only absorbs the head's straddling store.
     std::vector<T, DefaultInitAllocator<T>> outputOwned;
     T*           outBuffer = nullptr;                // == externalOut or outputOwned.data()
 };
@@ -2236,11 +2193,9 @@ PVSM_NO_IF_CONVERSION_END
 // passed as a `VMM::Runs<T>` (a vector of run spans); the merge is the CAPPED
 // cached path, so the output is written contiguously with EXACTLY `total` items
 // and zero overshoot, at any alignment.
-// Not stable: equal keys from different runs come out in no particular order.
-// For floats the output is a permutation of the inputs under ==, not bit for
-// bit: when both -0.0 and +0.0 occur, zeros may change sign. Integer keys, and
-// floats with a single zero sign, are reproduced bit-exact. Floats may hold
-// ±inf; NaN is NOT supported (no total order: the result is undefined).
+// Not stable. Floats: output is a permutation of the inputs under ==; with both
+// -0.0 and +0.0 present, zeros may change sign. Integers, and floats with one
+// zero sign, are bit-exact. ±inf ok; NaN undefined (no total order).
 namespace VMM {
 
     // Internal aliases (kept local; callers never name the impl types directly).

@@ -29,10 +29,9 @@
 //   * `out` holds EXACTLY `n` items; ANY alignment (the capped merge never
 //     overshoots).
 //   * Keys: u8/i8 .. u64/i64, f32/f64. Floats may hold ±inf; NaN is NOT supported
-//     (no total order: with a NaN in `in` the result is undefined). Not stable, and
-//     for floats `out` is a permutation of `in` under ==, not bit for bit: when both
-//     -0.0 and +0.0 occur, zeros may change sign (the -0.0/+0.0 counts may change).
-//     Integer keys, and floats with a single zero sign, come out bit-exact.
+//     (no total order: NaN in `in` is undefined). Not stable. Floats: `out` is a
+//     permutation of `in` under ==; with both -0.0 and +0.0 present, zeros may
+//     change sign. Integers, and floats with one zero sign, are bit-exact.
 //   * STACK: sort<B> keeps its B x B tables (the runs table, the pivot candidates)
 //     on the CALLING thread's stack: ~2.1 MB for sort<256, int64_t>, ~8.4 MB for
 //     sort<512, int64_t> — more than the default 8 MB main-thread stack on Linux,

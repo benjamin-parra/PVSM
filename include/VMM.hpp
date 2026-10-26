@@ -53,11 +53,9 @@
 // passed as a `VMM::Runs<T>` (a vector of run spans); the merge is the CAPPED
 // cached path, so the output is written contiguously with EXACTLY `total` items
 // and zero overshoot, at any alignment.
-// Not stable: equal keys from different runs come out in no particular order.
-// For floats the output is a permutation of the inputs under ==, not bit for
-// bit: when both -0.0 and +0.0 occur, zeros may change sign. Integer keys, and
-// floats with a single zero sign, are reproduced bit-exact. Floats may hold
-// ±inf; NaN is NOT supported (no total order: the result is undefined).
+// Not stable. Floats: output is a permutation of the inputs under ==; with both
+// -0.0 and +0.0 present, zeros may change sign. Integers, and floats with one
+// zero sign, are bit-exact. ±inf ok; NaN undefined (no total order).
 namespace VMM {
 
     // Internal aliases (kept local; callers never name the impl types directly).

@@ -104,9 +104,8 @@ namespace hwy { namespace HWY_NAMESPACE { namespace vmm::detail {
         }
     }
 
-    // RSwap — the reference ascending/ascending form: reverse r2, Min/Max, then two
-    // ascending BitonicMerges. No kernel instantiates it; the merge kernels use
-    // RSwapAD (below), which keeps the carry descending and skips the Reverse.
+    // RSwap — reference asc/asc form: reverse r2, Min/Max, two BitonicMerges.
+    // Unused; kernels use RSwapAD (below).
     template <typename Vec>
     HWY_INLINE void RSwap(Vec& r1, Vec& r2) {
         // Step 1: inter-register stride (REG_SIZE)
