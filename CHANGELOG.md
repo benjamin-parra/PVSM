@@ -21,9 +21,18 @@ Changes since `09ec796` ("fix ARM-SVE").
   failed to link with g++. They are now `inline constexpr` function objects (one
   object across TUs, same codegen).
 - **Scalable SVE / RVV.** Sizeless vectors cannot be class members: the carry slot
-  keys on `HWY_HAVE_SCALABLE` instead of `HWY_TARGET_IS_SVE` (as the bitonic network
-  already did), so RVV compiles too (checked with `-fsyntax-only`; not run on
-  hardware).
+  keys on `HWY_HAVE_SCALABLE || HWY_TARGET_IS_SVE` (SVE_256 and SVE2_128 define the
+  former as 0 but are still sizeless), so RVV compiles too (checked with
+  `-fsyntax-only`, not run on hardware).
+- **Merge tree init with small child batches.** A non-root internal node could seed
+  its join carry from an empty buffer and read guard paint, giving wrong output or a
+  segfault (seen with `i16`/`u16` and K > 128). Every internal node now drives its
+  buffers non-empty before seeding. Regression test: `tests/deep_tree_check.cpp`
+  (716 failures before, 0 of 75 600 after). Measured A/B: no performance change.
+- **`MS_L1_ITEMS` / `MS_L2_ITEMS` overrides.** Values that are not a multiple of the
+  lane count made the cursors run past the buffer end. They now round up to a
+  multiple of W. Defaults are unchanged. Regression test:
+  `tests/buffer_override_check.cpp`.
 - **`VMM::merge` with runs anywhere in memory (N1).** When the second run of a leaf
   pair ended (W-rounded) exactly where the first began, the leaf kernel read a live
   cursor as the other run's end and drained the pair early (unsorted output). The
@@ -89,7 +98,8 @@ Changes since `09ec796` ("fix ARM-SVE").
   from VQSort to HeapSort. On Windows use clang-cl with `/std:c++20` (`/std:c++latest`
   hits the same MSVC-STL span issue today).
 - **NaN is not supported** (no total order). ±inf is.
-- **Not stable:** equal keys (e.g. `-0.0` and `+0.0`) come out in no particular order.
+- **Not stable.** Floats come out as a permutation under `==`: with both `-0.0` and
+  `+0.0` present, zeros may change sign. Integers are bit-exact.
 - **Stack:** `sort<B>` keeps its `B x B` tables on the calling thread's stack —
   ~2.1 MB for `sort<256, int64_t>`, ~8.4 MB for `sort<512, int64_t>` (overflows the
   default 8 MB main-thread stack). The auto entry never picks more than 256.
