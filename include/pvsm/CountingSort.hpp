@@ -3,6 +3,8 @@
 // ============================================================================
 //  CountingSort — 1-byte counting-sort base case
 // ============================================================================
+// The counting pass follows hist_8_8 of Turbo-Histogram (Powturbo, BSD 2-Clause,
+// https://github.com/powturbo/Turbo-Histogram), see THIRD_PARTY_NOTICES.md.
 namespace PVSM { namespace detail {
 
     // Counting sort for 1-byte keys (u8/i8). VQSort has no 1-byte overload (its

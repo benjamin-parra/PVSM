@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(PVSM VERSION 0.1.0 LANGUAGES CXX)
+project(PVSM VERSION 0.1.1 LANGUAGES CXX)
 
 # The headers carry the version too (include/pvsm/Version.hpp): keep them in step.
 file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/include/pvsm/Version.hpp _pvsm_version

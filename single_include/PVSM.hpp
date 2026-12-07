@@ -13,8 +13,8 @@
 // PVSM_VERSION_STRING at configure time.
 #define PVSM_VERSION_MAJOR 0
 #define PVSM_VERSION_MINOR 1
-#define PVSM_VERSION_PATCH 0
-#define PVSM_VERSION_STRING "0.1.0"
+#define PVSM_VERSION_PATCH 1
+#define PVSM_VERSION_STRING "0.1.1"
 
 
 #include <algorithm>
@@ -2868,6 +2868,8 @@ struct std::formatter<PVSM::Profile, char> : std::formatter<std::string_view, ch
 // ============================================================================
 //  CountingSort — 1-byte counting-sort base case
 // ============================================================================
+// The counting pass follows hist_8_8 of Turbo-Histogram (Powturbo, BSD 2-Clause,
+// https://github.com/powturbo/Turbo-Histogram), see THIRD_PARTY_NOTICES.md.
 namespace PVSM { namespace detail {
 
     // Counting sort for 1-byte keys (u8/i8). VQSort has no 1-byte overload (its

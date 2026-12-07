@@ -4,6 +4,10 @@ PVSM follows [semantic versioning](https://semver.org). While the major version 
 the algorithm's known debts are closed, but the API may still change between minor
 versions.
 
+## 0.1.1 — attribution
+
+Credits Turbo-Histogram (Powturbo, BSD 2-Clause) for the form of the 1-byte counting pass, in `THIRD_PARTY_NOTICES.md` and the header of `CountingSort.hpp`. The only other change is the version number. The code is the same as in 0.1.0, which is the version the published measurements used.
+
 ## 0.1.0 — first release
 
 Changes since `09ec796` ("fix ARM-SVE").

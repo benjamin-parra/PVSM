@@ -13,8 +13,8 @@
 // PVSM_VERSION_STRING at configure time.
 #define PVSM_VERSION_MAJOR 0
 #define PVSM_VERSION_MINOR 1
-#define PVSM_VERSION_PATCH 0
-#define PVSM_VERSION_STRING "0.1.0"
+#define PVSM_VERSION_PATCH 1
+#define PVSM_VERSION_STRING "0.1.1"
 
 #include <algorithm>
 #include <array>
